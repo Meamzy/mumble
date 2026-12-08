@@ -85,6 +85,7 @@
 
 #ifdef Q_OS_WIN
 #	include <dbt.h>
+#	include "MumbleScreenShareDock.h"
 #endif
 
 #include <algorithm>
@@ -165,6 +166,9 @@ MainWindow::MainWindow(QWidget *p)
 	createActions();
 	setupUi(this);
 	setupGui();
+#ifdef Q_OS_WIN
+	addScreenSharePane(this);
+#endif
 	connect(qmUser, SIGNAL(aboutToShow()), this, SLOT(qmUser_aboutToShow()));
 	connect(qmChannel, SIGNAL(aboutToShow()), this, SLOT(qmChannel_aboutToShow()));
 	connect(qmListener, SIGNAL(aboutToShow()), this, SLOT(qmListener_aboutToShow()));
@@ -1703,6 +1707,18 @@ void MainWindow::qmUser_aboutToShow() {
 	bool isSelf            = p == self;
 
 	qmUser->clear();
+#ifdef Q_OS_WIN
+	if (self && p && !isSelf && self->cChannel == p->cChannel && screenShareUserIsLive(p->uiSession)) {
+		const auto session = p->uiSession;
+		auto *watch = qmUser->addAction(tr("Watch Screen Share"));
+		connect(watch, &QAction::triggered, this, [session] {
+			if (screenShareHost) {
+				if (const auto panel = screenShareHost->panel()) PostMessageW(panel, WatchScreenShare, session, 0);
+			}
+		});
+		qmUser->addSeparator();
+	}
+#endif
 
 	if (self && p && !isSelf && self->cChannel != p->cChannel) {
 		qmUser->addAction(qaUserJoin);

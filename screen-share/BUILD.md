@@ -1,0 +1,43 @@
+# Build the Windows client and server
+
+Run these commands from the root of the integrated Mumble checkout. The branch uses Mumble 1.5.939 at `dfbac8d3d9c967003e74b4ffc5610f7d45e8f666`. The client includes Mumble and Qt translations. The server includes the WebRTC relay.
+
+## Prepare the build inputs
+
+Use Visual Studio 2022 with the x64 MSVC C++ tools, a Windows 10 or 11 SDK, CMake 3.24 or newer, Git, and Python 3. Keep the upstream Mumble submodules at the revisions recorded in the branch.
+
+```powershell
+git submodule update --init --recursive
+```
+
+The client needs the verified SDK directory containing `verification.json`, the clean pinned Mumble plugin SDK checkout, nlohmann JSON, and the Microsoft WebView2 SDK. Reuse an existing verified directory or run the branch's `screen-share\scripts\Prepare-Dependencies.ps1` to prepare `screen-share\.deps`.
+
+Use the official Mumble Qt 5 dependency archive `mumble_env.x64-windows-static-md.2025-07-29.9578b83ca8.7z`. Verify its SHA-256 before extraction. The extracted directory containing `scripts\buildsystems\vcpkg.cmake` and `installed\x64-windows-static-md` is the toolchain root. [Mumble dependency release](https://github.com/mumble-voip/vcpkg/releases/tag/2025-07_qt5)
+
+```powershell
+$archive = Get-Item .\mumble_env.x64-windows-static-md.2025-07-29.9578b83ca8.7z
+$expected = 'a046acd18789b6a6b74d8acfe4333cf3e1120b7c1eda9afa2ced41266413d7cc'
+if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $expected) {
+    throw 'The dependency archive hash does not match the published build input.'
+}
+$dependencies = New-Item -ItemType Directory -Force ..\mumble-dependencies
+tar.exe -xf $archive.FullName -C $dependencies.FullName
+if ($LASTEXITCODE) { throw 'Dependency extraction failed.' }
+$toolchain = Join-Path $dependencies.FullName "$($archive.BaseName)\scripts\buildsystems\vcpkg.cmake"
+```
+
+For the relay, use a clean checkout of libdatachannel v0.24.9 including its pinned submodules. Its commit is `bdd115e4f8f303591cb8d1932efed4375036a112`. [Official libdatachannel source](https://github.com/paullouisageneau/libdatachannel/tree/v0.24.9)
+
+```powershell
+git clone --branch v0.24.9 --recurse-submodules https://github.com/paullouisageneau/libdatachannel.git ..\libdatachannel
+```
+
+## Compile
+
+The build command uses the inputs above offline. For an existing verified SDK, pass its directory to `-DepsRoot`.
+
+```powershell
+.\screen-share\scripts\Build-Windows.ps1 -DepsRoot .\screen-share\.deps -VcpkgToolchain $toolchain -MediaSource ..\libdatachannel
+```
+
+The default output root is `out\screen-share-x64`. The client files `mumble.exe`, `renamenoise.dll`, and `speexdsp.dll` are in `client\Release`. The server executable is in `server\Release\mumble-server.exe`. To select an existing tool installation or another build directory, pass `-CMake`, `-Python`, `-VisualStudioInstance`, `-WindowsSdkRoot`, or `-BuildRoot`.

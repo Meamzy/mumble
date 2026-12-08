@@ -1,0 +1,927 @@
+import { Signaler, token, isToken } from './signaling.mjs';
+import { LivePlayer } from './live-player.mjs';
+import { prepareVideo } from './capture.mjs';
+import { createDescription, rtcSummary, hasTurn, setupFailure, monitorRelay, videoEncoding, receivedVideo } from './rtc.mjs';
+
+// English source strings are the fallback and also identify messages received from older clients.
+const russian = {
+  "Mumble · Screen share": "Mumble · Демонстрация экрана",
+  "Screen sharing": "Демонстрация экрана",
+  "Choose a screen or window to share": "Выбрать экран или окно для демонстрации",
+  "Share screen": "Поделиться экраном",
+  "Stop sharing": "Завершить демонстрацию",
+  "Quality:": "Качество:",
+  "Requested resolution and frame rate": "Желаемое разрешение и частота кадров",
+  "1080p · 30 fps": "1080p · 30 кадр/с",
+  "Capture source": "Источник захвата",
+  "For a fullscreen game, select the display it runs on": "Для полноэкранной игры выберите монитор, на котором она запущена",
+  "Window": "Окно",
+  "Fullscreen game": "Полноэкранная игра",
+  "Request audio from the source you choose in the capture picker.": "Запросить звук у источника, выбранного для демонстрации.",
+  "Share audio": "Передавать звук",
+  "Color theme": "Цветовая тема",
+  "Match your Mumble theme": "Выбрать тему оформления Mumble",
+  "Dark": "Тёмная",
+  "Lite": "Светлая",
+  "System": "Системная",
+  "Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.": "Включите звук при выборе источника. При передаче системного звука зрители услышат Mumble и другие приложения.",
+  "Channel": "Канал",
+  "Channel users and screen shares": "Участники канала и их трансляции",
+  "User": "Участник",
+  "Screen": "Экран",
+  "No other users in this channel.": "В канале больше никого нет.",
+  "No screen selected": "Трансляция не выбрана",
+  "Share your screen, or choose Watch beside someone in the channel.": "Поделитесь экраном или нажмите «Смотреть» рядом с именем участника канала.",
+  "Choose Share screen, or right-click someone sharing in the channel and choose Watch Screen Share.": "Нажмите «Поделиться экраном» или щёлкните правой кнопкой по имени ведущего в канале и выберите «Смотреть трансляцию».",
+  "Watching": "Просмотр",
+  "Live screen share": "Трансляция экрана",
+  "Double-click for full screen. Right-click or press Shift+F10 for stream volume.": "Двойной щелчок открывает полноэкранный режим. Чтобы изменить громкость трансляции, щёлкните правой кнопкой или нажмите Shift+F10.",
+  "Mumble channel roster": "Участники канала Mumble",
+  "Stream volume": "Громкость трансляции",
+  "Show live video": "Показать трансляцию",
+  "Live screen controls": "Управление трансляцией",
+  "Stop watching": "Закончить просмотр",
+  "Mumble voice": "Голосовая связь Mumble",
+  "Mute mic": "Выключить микрофон",
+  "Unmute mic": "Включить микрофон",
+  "Mute mic in Mumble": "Выключить микрофон в Mumble",
+  "Unmute mic in Mumble": "Включить микрофон в Mumble",
+  "Deafen": "Отключить звук",
+  "Undeafen": "Включить звук",
+  "Deafen Mumble voice": "Отключить голосовой звук Mumble",
+  "Undeafen Mumble voice": "Включить голосовой звук Mumble",
+  "Mute stream": "Выключить звук трансляции",
+  "Unmute stream": "Включить звук трансляции",
+  "Enable audio": "Включить звук трансляции",
+  "No audio": "Без звука",
+  "Received audio level": "Уровень звука трансляции",
+  "Fill video": "Заполнить экран",
+  "Fit video": "Вписать в экран",
+  "Show the entire source image": "Показать изображение целиком",
+  "Fill the display by cropping the video edges": "Заполнить экран, обрезав края изображения",
+  "Full screen": "Во весь экран",
+  "Exit full screen": "Выйти из полноэкранного режима",
+  "Your screen": "Ваш экран",
+  "Not connected": "Нет подключения",
+  "Join a Mumble channel to share.": "Войдите в канал Mumble, чтобы поделиться экраном.",
+  "Show connection setup details": "Показать сведения о подключении",
+  "Details": "Подробнее",
+  "Connection details": "Сведения о подключении",
+  "Connection report": "Отчёт о подключении",
+  "Copy details": "Копировать сведения",
+  "Close": "Закрыть",
+  "Audio on": "Со звуком",
+  "Video only": "Без звука",
+  "Audio": "Звук",
+  "Audio blocked": "Звук заблокирован",
+  "Audio muted": "Звук выключен",
+  "Shared window is minimized": "Окно трансляции свёрнуто",
+  "Shared picture is unavailable": "Изображение недоступно",
+  "Window minimized": "Окно свёрнуто",
+  "Video unavailable": "Видео недоступно",
+  "viewer": "зритель",
+  "sharer": "ведущий",
+  "idle": "ожидание",
+  "Copy these details from both clients after a failed connection attempt.": "Если подключиться не удалось, скопируйте эти сведения на обоих клиентах.",
+  "{n} people in channel": "Участников в канале: {n}",
+  "{n} users": "Участников: {n}",
+  "Server relay · 8 max": "Через сервер · до 8 зрителей",
+  "{watching} watching · {connecting} connecting · 4 max": "Смотрят: {watching} · подключаются: {connecting} · до 4 зрителей",
+  "Cancel": "Отмена",
+  "Ready": "Готов",
+  "Ready.": "Готово.",
+  "Not detected": "Не обнаружено",
+  "Plugin is ready; this user is not sharing.": "Модуль готов. Участник сейчас не ведёт трансляцию.",
+  "No plugin announcement received from this user yet.": "Участник ещё не сообщил о поддержке демонстрации экрана.",
+  "Watch": "Смотреть",
+  "Connecting…": "Подключение…",
+  "Watch {name}'s screen": "Смотреть трансляцию участника {name}",
+  "You": "Вы",
+  "Talking": "Говорит",
+  "Whispering": "Шепчет",
+  "Shouting": "Кричит",
+  "Talking while muted": "Говорит с выключенным микрофоном",
+  "Sharing a screen": "Демонстрирует экран",
+  "Live": "В эфире",
+  "{fps} fps": "{fps} кадр/с",
+  "The Mumble server did not answer the media request.": "Сервер Mumble не ответил на запрос трансляции.",
+  "video/vp8 is unavailable.": "Видеокодек VP8 недоступен.",
+  "audio/opus is unavailable.": "Аудиокодек Opus недоступен.",
+  "The selected source did not provide live video.": "Выбранный источник не передаёт видео.",
+  "Screen sharing stopped.": "Демонстрация экрана завершена.",
+  "The capture stopped producing video.": "Захват видео остановился.",
+  "Audio capture ended. Video is still sharing.": "Захват звука завершён. Трансляция видео продолжается.",
+  "Connecting to the server relay…": "Подключение к ретранслятору сервера…",
+  "Sharing video only. Select an audio-capable source and enable audio in the capture picker.": "Передаётся только видео. Выберите источник со звуком и включите звук в окне выбора.",
+  "Sharing through the Mumble server.": "Трансляция идёт через сервер Mumble.",
+  "Share interrupted. Reconnecting to the server relay…": "Трансляция прервана. Повторное подключение к ретранслятору…",
+  "The screen share could not reach the server media port.": "Не удалось подключиться к медиапорту сервера.",
+  "Sharing video only. The selected source did not provide audio; choose a source with audio enabled.": "Передаётся только видео. Чтобы передавать звук, выберите источник со включённым звуком.",
+  "Sharing your screen.": "Вы демонстрируете экран.",
+  "Screen sharing cancelled.": "Демонстрация экрана отменена.",
+  "The screen share ended.": "Трансляция завершена.",
+  "Stop sharing before watching another screen.": "Завершите свою трансляцию, чтобы смотреть чужую.",
+  "Sending screen request…": "Отправка запроса на просмотр…",
+  "Connected": "Подключено",
+  "Waiting for video…": "Ожидание видео…",
+  "Connected to the server relay.": "Подключено к ретранслятору сервера.",
+  "Reconnecting to the server relay…": "Повторное подключение к ретранслятору…",
+  "The server media connection failed. Check that the server media UDP port is reachable.": "Не удалось подключиться к медиасерверу. Проверьте доступность его UDP-порта.",
+  "Request received; waiting for the sharer…": "Запрос получен. Ожидание ответа ведущего…",
+  "The screen request could not be delivered through Mumble.": "Не удалось передать запрос на просмотр через Mumble.",
+  "Four people are already watching.": "Трансляцию уже смотрят четыре человека.",
+  "Preparing offer": "Подготовка предложения о подключении",
+  "A viewer requested your screen. Preparing the connection…": "Зритель запросил просмотр. Подготовка соединения…",
+  "Gathering network addresses": "Сбор сетевых адресов",
+  "Sending offer": "Отправка предложения о подключении",
+  "Sending the connection offer through Mumble…": "Отправка предложения о подключении через Mumble…",
+  "Waiting for answer": "Ожидание ответа",
+  "Offer received by viewer. Waiting for the reply…": "Зритель получил предложение о подключении. Ожидание ответа…",
+  "The sharer could not prepare the connection.": "Ведущему не удалось подготовить соединение.",
+  "Share unavailable.": "Трансляция недоступна.",
+  "Offer received; gathering network addresses…": "Предложение о подключении получено. Сбор сетевых адресов…",
+  "Receiving screen.": "Трансляция идёт.",
+  "Reconnecting…": "Повторное подключение…",
+  "Screen connection interrupted.": "Связь с трансляцией прервана.",
+  "Sending connection reply…": "Отправка ответа на запрос подключения…",
+  "Messages exchanged; checking the network path…": "Обмен сообщениями завершён. Проверка сетевого соединения…",
+  "Press Ctrl+C to copy the selected report.": "Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.",
+  "Open this panel from the Mumble Screenshare plugin.": "Откройте эту панель из модуля демонстрации экрана Mumble.",
+  "Signalling message exceeds limit": "Служебное сообщение превышает допустимый размер",
+  "Too many signalling fragments": "Слишком много фрагментов служебного сообщения",
+  "Signalling queue full": "Очередь служебных сообщений заполнена",
+  "Too many pending connections": "Слишком много ожидающих подключений",
+  "Channel changed": "Канал изменён",
+  "Peer left the channel": "Участник покинул канал",
+  "Connection setup timed out; the server may limit plugin messages.": "Истекло время подключения. Возможно, сервер ограничивает сообщения модулей.",
+  "Screen sharing stopped": "Демонстрация экрана завершена",
+  "Connection closed": "Соединение закрыто",
+  "No network addresses were gathered. Check the client firewall and STUN/TURN access.": "Не удалось получить сетевые адреса. Проверьте настройки брандмауэра и доступ к STUN/TURN.",
+  "gathering deadline; using collected candidates": "Время сбора истекло. Используются полученные сетевые адреса.",
+  "gathering network addresses": "Идёт сбор сетевых адресов",
+  "The screen request was not acknowledged through Mumble. Check that the sharer is still connected with the plugin enabled.": "Не получено подтверждение запроса через Mumble. Проверьте, что ведущий подключён и у него включён модуль.",
+  "The sharer acknowledged the request but has not sent a connection offer. Check the sharer’s plugin for an error.": "Ведущий подтвердил запрос, но не прислал предложение о подключении. Проверьте, нет ли ошибки у ведущего.",
+  "Connection setup did not finish through Mumble. Check the connection details on both clients.": "Не удалось завершить подключение через Mumble. Проверьте сведения о подключении на обоих клиентах.",
+  "No video path connected. Check the configured TURN service, credentials and client network access.": "Не удалось соединиться для передачи видео. Проверьте сервер TURN, учётные данные и доступ к сети.",
+  "The connection messages were exchanged, but no direct video path connected. These networks may require a separate TURN relay; the Mumble server can stay unchanged.": "Клиенты обменялись сообщениями, но не смогли установить прямое соединение для видео. Для этих сетей может потребоваться отдельный ретранслятор TURN. Сервер Mumble менять не нужно.",
+  "This source is too wide or tall for the required video size. Choose a window or display with a less extreme aspect ratio.": "Источник слишком широкий или высокий для выбранного разрешения. Выберите окно или экран с другим соотношением сторон.",
+  "Capture was cancelled.": "Захват отменён.",
+  "Invalid capture size.": "Недопустимый размер кадра.",
+  "Update the Microsoft Edge WebView2 Runtime to share a window or display at this video size.": "Чтобы передавать окно или экран в этом разрешении, обновите среду выполнения Microsoft Edge WebView2.",
+  "Could not verify the capture source. Choose the window or display again.": "Не удалось определить источник захвата. Выберите окно или экран ещё раз.",
+  "Could not identify the window’s client area. Choose the window again, or use fullscreen game or display mode.": "Не удалось определить рабочую область окна. Выберите окно ещё раз или переключитесь на захват всего экрана.",
+  "No video frames arrived. Keep the source visible and choose the display again.": "Источник не передал ни одного кадра. Сделайте его видимым и выберите экран ещё раз.",
+  "Mumble could not send screen-share signalling. Check client/server plugin-data support.": "Mumble не удалось передать служебное сообщение трансляции. Проверьте поддержку сообщений модулей в клиенте и на сервере.",
+  "Could not send the media offer through Mumble.": "Не удалось передать предложение о подключении через Mumble.",
+  "Screen sharing is restarting...": "Демонстрация экрана перезапускается…",
+  "Screen sharing stopped. Reopen the pane to retry.": "Демонстрация экрана остановлена. Откройте панель ещё раз.",
+  "Could not create WebView2. Update the Microsoft Edge WebView2 Runtime and restart Mumble.": "Не удалось запустить WebView2. Обновите среду выполнения Microsoft Edge WebView2 и перезапустите Mumble.",
+  "Could not create the screen sharing browser.": "Не удалось запустить окно демонстрации экрана.",
+  "The screen sharing page could not load. Restart Mumble and check that WebView2 child processes are allowed by your sandbox or security software.": "Не удалось загрузить панель демонстрации. Перезапустите Mumble и проверьте, разрешён ли запуск дочерних процессов WebView2 в песочнице или защитном ПО.",
+  "Screen sharing restarted. You can share or watch again.": "Демонстрация экрана перезапущена. Можно снова начать трансляцию или просмотр.",
+  "Could not open screen sharing. Reopen the pane to retry.": "Не удалось открыть демонстрацию экрана. Откройте панель ещё раз.",
+  "WebView2 could not start. Restart Mumble after updating the runtime.": "Не удалось запустить WebView2. Обновите среду выполнения и перезапустите Mumble.",
+  "Cannot locate local application data for WebView2.": "Не удалось найти папку локальных данных WebView2.",
+  "Microsoft Edge WebView2 Runtime is required. Install or update it, then restart Mumble.": "Требуется среда выполнения Microsoft Edge WebView2. Установите или обновите её, затем перезапустите Mumble.",
+  "Could not initialize WebView2. Install the Microsoft Edge WebView2 Runtime.": "Не удалось инициализировать WebView2. Установите среду выполнения Microsoft Edge WebView2.",
+  "Screen sharing did not open. Click Share Screen in Mumble to retry.": "Не удалось открыть демонстрацию. Нажмите «Поделиться экраном» в Mumble ещё раз.",
+  "The screen sharing plugin encountered an error. Close this window and reopen it from the tray.": "Ошибка модуля демонстрации экрана. Закройте окно и откройте его снова через значок в области уведомлений.",
+  "The server could not prepare its media connection.": "Серверу не удалось подготовить соединение для трансляции.",
+  "The server refused this share. Check the channel, viewer count and media port.": "Сервер отклонил трансляцию. Проверьте канал, число зрителей и медиапорт."
+};
+
+const $ = id => document.getElementById(id);
+let language = 'en';
+function t(source, values) {
+  const message = language === 'ru' && Object.hasOwn(russian, source) ? russian[source] : source;
+  return values ? message.replace(/\{(\w+)\}/g, (token, key) => Object.hasOwn(values, key) ? String(values[key]) : token) : message;
+}
+function translatedError(source) {
+  if (!source || language === 'en') return source;
+  // Peers on older builds send their own reason after a standard English prefix.
+  for (const prefix of ['The screen request could not be delivered through Mumble.', 'The sharer could not prepare the connection.']) {
+    if (source.startsWith(prefix + ' ')) return t(prefix) + ' ' + t(source.slice(prefix.length + 1));
+  }
+  return t(source);
+}
+// Record only original markup, before channel names or messages arrive. Translating text nodes
+// individually keeps icons, input elements, their listeners and keyboard focus intact.
+const staticText = [];
+const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+while (walker.nextNode()) {
+  const node = walker.currentNode;
+  const source = node.data.trim();
+  if (Object.hasOwn(russian, source)) staticText.push({ node, source });
+}
+const staticAttributes = [];
+for (const element of document.querySelectorAll('[title], [aria-label]')) {
+  for (const attribute of ['title', 'aria-label']) {
+    const source = element.getAttribute(attribute);
+    if (source && Object.hasOwn(russian, source)) staticAttributes.push({ element, attribute, source });
+  }
+}
+function applyLocale(locale) {
+  const next = /^ru(?:$|[-_])/i.test(typeof locale === 'string' ? locale.trim() : '') ? 'ru' : 'en';
+  if (next === language) return;
+  language = next;
+  document.documentElement.lang = next;
+  for (const { node, source } of staticText) if (node.isConnected) node.data = t(source);
+  for (const { element, attribute, source } of staticAttributes) element.setAttribute(attribute, t(source));
+  status(statusMessage);
+  watchStatus(watchMessage, watchMedia);
+  renderFill();
+  refreshDetails();
+}
+const bridge = window.chrome?.webview;
+let context = { epoch: '', connected: false, peers: [], rtcConfig: {} };
+let stream = null, shareSession = '', capturePending = false, watching = null;
+let shareSourceState = '';
+let captureLifetime = null, relayLive = false;
+const outgoing = new Map(), presence = new Map();
+const recentOutgoing = [];
+let lastConnection = null;
+let relayPublisher = null;
+const relayRequests = new Map();
+const geometryRequests = new Map();
+let captureSource = null;
+let preparedVideo = null;
+let lastLiveUsers = '';
+let statusMessage = $('status').textContent;
+let watchMessage = '';
+let watchMedia = null;
+function status(text) {
+  statusMessage = text;
+  $('status').textContent = translatedError(text);
+}
+function watchStatus(text, media = null) {
+  watchMessage = text;
+  watchMedia = media;
+  const parts = [t(text)];
+  if (media?.width && media.height) parts.push(`${media.width} × ${media.height}`);
+  if (media && media.fps !== null) parts.push(t('{fps} fps', { fps: media.fps }));
+  $('watch-status').textContent = parts.join(' · ');
+}
+const report = e => status(e.message || String(e));
+const post = message => bridge?.postMessage(message);
+const signaler = new Signaler({
+  transmit: (recipient, packet) => post({ type: 'signal', epoch: context.epoch, recipient, packet }),
+  message: handleSignal,
+  presence: (id, session, sourceState) => {
+    presence.set(id, { session, sourceState, at: Date.now() });
+    if (watching?.peer === id && watching.session !== session) unwatch(false);
+    render();
+  },
+  error: report
+});
+const send = (id, message) => signaler.send(id, message).catch(report);
+function announceShare() {
+  signaler.announce(!context.serverRelay || relayLive ? shareSession : '', shareSourceState);
+}
+function watchedSourceState(entry) {
+  if (!entry) return '';
+  const info = presence.get(entry.peer);
+  return info?.session === entry.session ? info.sourceState : '';
+}
+const userRows = new Map();
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  if (context.nativePane) {
+    document.documentElement.dataset.theme = context.nativeDark ? 'dark' : 'lite';
+    return;
+  }
+  const choice = $('theme').value;
+  document.documentElement.dataset.theme = choice === 'system' ? (systemTheme.matches ? 'dark' : 'lite') : choice;
+}
+try {
+  const savedTheme = localStorage.getItem('mumble-screenshare.theme');
+  if (['dark', 'lite', 'system'].includes(savedTheme)) $('theme').value = savedTheme;
+} catch { /* A theme preference is optional when storage is unavailable. */ }
+applyTheme();
+$('theme').addEventListener('change', () => {
+  applyTheme();
+  try { localStorage.setItem('mumble-screenshare.theme', $('theme').value); } catch { /* Keep the in-session choice. */ }
+});
+systemTheme.addEventListener('change', () => { if ($('theme').value === 'system') applyTheme(); });
+const player = new LivePlayer({ video: $('remote'), section: $('watch-section'), mute: $('mute'),
+  volume: $('volume'), audio: $('remote-audio'), level: $('audio-level'), fullscreen: $('fullscreen'),
+  volumeMenu: $('volume-menu'), menuVolume: $('menu-volume'), volumeValue: $('volume-value'),
+  enableVideo: $('enable-video'), translate: t, report, requestHostFullscreen: enabled => post({ type: 'fullscreen', enabled }) });
+function captureAudioState() {
+  const sound = stream?.getAudioTracks().some(track => track.readyState === 'live');
+  $('capture-audio').textContent = t(sound ? 'Audio on' : 'Video only');
+}
+function connectionPhase(entry, phase) {
+  entry.phase = entry.pc?.connectionState === 'connected' ? 'Live' : phase;
+  if (watching === entry && entry.pc?.connectionState !== 'connected') {
+    watchStatus(phase);
+    status(phase);
+  }
+}
+function connectionDetails() {
+  const entry = watching || lastConnection;
+  return {
+    build: '0.9.5', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
+    viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
+      answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
+      media: entry.media || null, note: t(entry.note) || null, result: translatedError(entry.result) || null } : null,
+    outgoing: [...outgoing.values()].map(item => ({ phase: t(item.phase), network: rtcSummary(item.pc) })),
+    recentOutgoing: recentOutgoing.map(item => ({ ...item, phase: t(item.phase), note: t(item.note), result: translatedError(item.result) })),
+    signaling: { queuedPackets: signaler.queue.length, awaitingAcknowledgment: signaler.pending.size, incomingMessages: signaler.assemblies.size }
+  };
+}
+function refreshDetails() {
+  $('connection-report').value = JSON.stringify(connectionDetails(), null, 2);
+  $('connection-advice').textContent = translatedError(watching?.result || lastConnection?.result
+    || 'Copy these details from both clients after a failed connection attempt.');
+}
+
+function render() {
+  document.documentElement.classList.toggle('native-pane', context.nativePane === true);
+  document.documentElement.classList.toggle('watching', watching !== null);
+  document.documentElement.classList.toggle('sharing', stream !== null);
+  $('idle-help').textContent = t(context.nativePane
+    ? 'Choose Share screen, or right-click someone sharing in the channel and choose Watch Screen Share.'
+    : 'Share your screen, or choose Watch beside someone in the channel.');
+  for (const [id, active, on, off] of [
+    ['voice-mute', context.voiceMuted, 'Unmute mic', 'Mute mic'],
+    ['voice-deafen', context.voiceDeafened, 'Undeafen', 'Deafen']
+  ]) {
+    const button = $(id);
+    button.hidden = !context.nativePane;
+    button.disabled = !context.connected;
+    const label = active ? on : off;
+    button.querySelector('span').textContent = t(label);
+    button.setAttribute('aria-label', t(label));
+    button.title = t(id === 'voice-mute' ? label + ' in Mumble' : label + ' Mumble voice');
+    button.setAttribute('aria-pressed', String(!!active));
+  }
+  updateVoiceOverlay();
+  if (context.nativePane && context.connected) {
+    const users = context.peers.filter(peer => liveSession(peer.id)).map(peer => peer.id);
+    if (shareSession && (!context.serverRelay || relayLive)) users.push(context.localUser);
+    const key = `${context.epoch}:${users.join(',')}`;
+    if (key !== lastLiveUsers) {
+      lastLiveUsers = key;
+      post({ type: 'liveUsers', epoch: context.epoch, users });
+    }
+  }
+  $('connection').textContent = context.connected ? t('{n} people in channel', { n: context.peers.length + 1 }) : t('Not connected');
+  $('connection-light').classList.toggle('connected', context.connected);
+  $('peer-count').textContent = context.connected ? t('{n} users', { n: context.peers.length + 1 }) : '';
+  $('share').disabled = !context.connected || !!stream || capturePending;
+  $('share').hidden = !!stream;
+  $('stop').hidden = !stream;
+  $('quality').disabled = !!stream || capturePending;
+  $('capture-source').disabled = !!stream || capturePending;
+  $('sound').disabled = !!stream || capturePending;
+  $('audio-note').hidden = !$('sound').checked || !!stream || capturePending;
+  $('preview-section').hidden = !stream;
+  const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
+  $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
+    : t('{watching} watching · {connecting} connecting · 4 max', { watching: connectedViewers, connecting: outgoing.size - connectedViewers });
+  $('watch-section').hidden = !watching;
+  player.setSourceSuspended(watchedSourceState(watching));
+  const stopLabel = t(watching?.pc?.connectionState === 'connected' ? 'Stop watching' : 'Cancel');
+  $('unwatch').querySelector('span').textContent = stopLabel;
+  $('unwatch').setAttribute('aria-label', stopLabel);
+  $('unwatch').title = stopLabel;
+  $('idle-pane').hidden = !!stream || !!watching;
+  $('workspace').classList.toggle('both', !!stream && !!watching);
+  player.hostFullscreenAvailable = context.nativeFullscreen === true;
+  captureAudioState(); player.sync();
+  $('empty').hidden = context.peers.length !== 0;
+  for (const [id, row] of userRows) if (!context.peers.some(peer => peer.id === id)) {
+    row.remove(); userRows.delete(id);
+  }
+  context.peers.forEach((peer, index) => {
+    const info = presence.get(peer.id);
+    const available = info && info.session && Date.now() - info.at < 60000;
+    let row = userRows.get(peer.id);
+    if (!row) {
+      row = document.createElement('tr'); row.className = 'person';
+      row.dataset.peer = String(peer.id);
+      row.innerHTML = '<td><span class="user-name"><svg viewBox="0 0 16 18" aria-hidden="true"><circle cx="8" cy="5" r="3"/><path d="M2 17v-2a6 6 0 0 1 12 0v2"/></svg><strong></strong></span></td><td><span class="screen-state"></span><button hidden>Watch</button></td>';
+      userRows.set(peer.id, row);
+    }
+    const name = row.querySelector('strong'); name.textContent = peer.name; name.title = peer.name;
+    const detail = row.querySelector('.screen-state');
+    detail.textContent = t(info ? 'Ready' : 'Not detected');
+    detail.title = t(info ? 'Plugin is ready; this user is not sharing.' : 'No plugin announcement received from this user yet.');
+    detail.hidden = !!available;
+    const button = row.querySelector('button');
+    button.hidden = !available;
+    button.textContent = t(watching?.peer === peer.id ? (watching.pc?.connectionState === 'connected' ? 'Watching' : 'Connecting…') : 'Watch');
+    button.title = t("Watch {name}'s screen", { name: peer.name });
+    button.disabled = watching?.peer === peer.id;
+    button.onclick = () => { if (available) void watch(peer.id, info.session).catch(report); };
+    row.classList.toggle('watching', watching?.peer === peer.id);
+    if ($('people').children[index] !== row) $('people').insertBefore(row, $('people').children[index] || null);
+  });
+}
+
+function liveSession(peer) {
+  const info = presence.get(peer);
+  return info && Date.now() - info.at < 60000 ? info.session : '';
+}
+
+const talkingIcons = ['', 'talking_on.svg', 'talking_whisper.svg', 'talking_alt.svg', 'talking_muted.svg'];
+const talkingStates = ['passive', 'talking', 'whispering', 'shouting', 'muted'];
+const talkingLabels = ['', 'Talking', 'Whispering', 'Shouting', 'Talking while muted'];
+let lastOverlay = '';
+function updateVoiceOverlay() {
+  const overlay = $('voice-overlay');
+  if (!watching || !player.isFullscreen()) {
+    if (lastOverlay) overlay.replaceChildren();
+    lastOverlay = '';
+    return;
+  }
+  const people = [{ id: context.localUser, name: t('You') }, ...context.peers].map(person => ({
+    ...person, voice: context.speakers?.[person.id] ?? 0, sharing: person.id === watching.peer || !!liveSession(person.id)
+  }));
+  people.sort((a, b) => Number(b.id === watching.peer) - Number(a.id === watching.peer)
+    || a.name.localeCompare(b.name, language) || a.id - b.id);
+  const key = JSON.stringify(people);
+  if (key === lastOverlay) return;
+  lastOverlay = key;
+  const entries = people.map(person => {
+    const entry = document.createElement('li');
+    entry.dataset.peer = String(person.id);
+    entry.dataset.voice = talkingStates[person.voice] ?? 'passive';
+    const activity = document.createElement('span');
+    activity.className = 'overlay-activity';
+    if (talkingIcons[person.voice]) {
+      const icon = document.createElement('img');
+      icon.src = talkingIcons[person.voice];
+      icon.alt = t(talkingLabels[person.voice]);
+      activity.append(icon);
+    }
+    const name = document.createElement('span');
+    name.className = 'overlay-name';
+    name.textContent = person.name;
+    name.title = person.name;
+    entry.append(activity, name);
+    if (person.sharing) {
+      const icon = document.createElement('span');
+      icon.className = 'overlay-sharing';
+      icon.setAttribute('role', 'img');
+      icon.setAttribute('aria-label', t('Sharing a screen'));
+      entry.append(icon);
+    }
+    return entry;
+  });
+  const scrollTop = overlay.scrollTop;
+  overlay.replaceChildren(...entries);
+  overlay.scrollTop = scrollTop;
+}
+document.addEventListener('fullscreenchange', updateVoiceOverlay);
+
+function closeOutgoing(id) {
+  const entry = outgoing.get(id);
+  if (!entry) return;
+  recentOutgoing.push({ phase: entry.phase, network: rtcSummary(entry.pc), note: entry.note || null, result: entry.result || null });
+  if (recentOutgoing.length > 4) recentOutgoing.shift();
+  clearTimeout(entry.timeout); outgoing.delete(id); entry.pc.close(); render();
+}
+function stopLocal(announce = true) {
+  const session = shareSession;
+  captureLifetime?.abort();
+  captureLifetime = null;
+  capturePending = false;
+  relayLive = false;
+  shareSession = '';
+  shareSourceState = '';
+  const previous = stream; stream = null;
+  const source = captureSource; captureSource = null;
+  preparedVideo?.close();
+  preparedVideo = null;
+  if (relayPublisher) {
+    relayPublisher.close(); relayPublisher = null;
+    if (announce) stopRelay();
+  }
+  previous?.getTracks().forEach(t => t.stop());
+  if (source !== previous) source?.getTracks().forEach(t => t.stop());
+  $('preview').srcObject = null;
+  for (const id of [...outgoing.keys()]) {
+    closeOutgoing(id);
+    if (announce) void send(id, { type: 'bye', session });
+  }
+  if (session && announce && context.connected) signaler.announce('');
+  render();
+}
+function unwatch(notify = true) {
+  const previous = watching; watching = null;
+  if (previous) {
+    lastConnection = { phase: previous.phase, media: previous.media, requestAcknowledged: previous.requestAcknowledged,
+      answerAcknowledged: previous.answerAcknowledged, note: previous.note, result: previous.result, snapshot: rtcSummary(previous.pc) };
+    previous.lifetime.abort();
+    clearTimeout(previous.timeout); previous.pc?.close();
+    if (notify && previous.relay) stopRelay();
+    else if (notify) void send(previous.peer, { type: 'leave', session: previous.session });
+  }
+  player.clear(); render();
+}
+function stopAll() {
+  stopLocal(false); unwatch(false); signaler.reset(); presence.clear();
+}
+
+function stopRelay() {
+  post({ type: 'relay', epoch: context.epoch, body: { id: token(), mode: 'stop' } });
+}
+async function negotiateRelay(pc, signal, mode, publisher) {
+  const description = await createDescription(pc, true, { timeoutMs: 4000, signal });
+  signal.throwIfAborted();
+  const id = token();
+  let cancel, timer;
+  const pending = new Promise((resolve, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    timer = setTimeout(() => reject(new Error('The Mumble server did not answer the media request.')), 12000);
+    relayRequests.set(id, { resolve, reject });
+    post({ type: 'relay', epoch: context.epoch, body: { id, mode, publisher, sdp: description.sdp } });
+  });
+  let answer;
+  try { answer = await pending; }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+    relayRequests.delete(id);
+  }
+  signal.throwIfAborted();
+  await pc.setRemoteDescription(answer);
+}
+function relayMedia(pc, track, direction, kind, mimeType, sendEncodings) {
+  const transceiver = pc.addTransceiver(track, { direction, sendEncodings });
+  const codecs = RTCRtpSender.getCapabilities(kind).codecs.filter(codec => codec.mimeType.toLowerCase() === mimeType);
+  if (!codecs.length) throw new Error(`${mimeType} is unavailable.`);
+  transceiver.setCodecPreferences(codecs);
+  return transceiver;
+}
+
+function getWindowGeometry(label, signal) {
+  if (signal.aborted || !/^window:[1-9]\d{0,19}:0$/.test(label)) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const id = token();
+    const finish = geometry => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      geometryRequests.delete(id);
+      resolve(geometry);
+    };
+    const abort = () => finish(null);
+    const timer = setTimeout(abort, 700);
+    signal.addEventListener('abort', abort, { once: true });
+    geometryRequests.set(id, finish);
+    post({ type: 'captureGeometry', id, label });
+  });
+}
+
+async function startShare() {
+  if (stream || capturePending || !context.connected) return;
+  const attempt = new AbortController();
+  captureLifetime = attempt;
+  capturePending = true;
+  render();
+  try {
+    const height = Number($('quality').value);
+    const requestAudio = $('sound').checked;
+    const displaySurface = $('capture-source').value;
+    // Must run in this click handler: display capture requires transient activation.
+    const captured = await navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface, frameRate: { ideal: 30, max: 30 } },
+      audio: requestAudio,
+      systemAudio: requestAudio ? 'include' : 'exclude',
+      windowAudio: requestAudio ? 'window' : 'exclude', selfBrowserSurface: 'exclude'
+    });
+    if (attempt.signal.aborted) { captured.getTracks().forEach(t => t.stop()); return; }
+    captureSource = captured;
+    const sourceVideo = captured.getVideoTracks().find(track => track.readyState === 'live');
+    if (!sourceVideo) throw new Error('The selected source did not provide live video.');
+    sourceVideo.addEventListener('ended', () => {
+      if (captureSource === captured) { stopLocal(); status('Screen sharing stopped.'); }
+    }, { signal: attempt.signal });
+    const onSourceState = state => {
+      if (attempt.signal.aborted || shareSourceState === state) return;
+      shareSourceState = state;
+      if (shareSession && (!context.serverRelay || relayLive)) announceShare();
+    };
+    if (context.nativePane) {
+      const prepared = await prepareVideo(sourceVideo, {
+        getWindowGeometry: label => getWindowGeometry(label, attempt.signal), signal: attempt.signal,
+        minimum: height, onSourceState
+      });
+      if (attempt.signal.aborted) { prepared.close(); return; }
+      preparedVideo = prepared;
+    } else {
+      const captureStateChanged = () => onSourceState(sourceVideo.muted ? 'unavailable' : '');
+      sourceVideo.addEventListener('mute', captureStateChanged, { signal: attempt.signal });
+      sourceVideo.addEventListener('unmute', captureStateChanged, { signal: attempt.signal });
+      captureStateChanged();
+    }
+    const video = preparedVideo?.track ?? sourceVideo;
+    stream = new MediaStream([video, ...captured.getAudioTracks()]);
+    if (context.serverRelay && watching) unwatch();
+    shareSession = token();
+    video.contentHint = displaySurface === 'monitor' ? 'motion' : 'detail';
+    if (video !== sourceVideo) video.addEventListener('ended', () => {
+      if (captureSource === captured) { stopLocal(); status('The capture stopped producing video.'); }
+    }, { signal: attempt.signal });
+    for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
+      if (captureSource === captured) { captureAudioState(); status('Audio capture ended. Video is still sharing.'); }
+    });
+    $('preview').srcObject = stream;
+    render();
+    if (context.serverRelay) {
+      status('Connecting to the server relay…');
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      relayPublisher = pc;
+      const { sender } = relayMedia(pc, video, 'sendonly', 'video', 'video/vp8', [videoEncoding(height, true)]);
+      const parameters = sender.getParameters();
+      parameters.degradationPreference = 'maintain-resolution';
+      void sender.setParameters(parameters).catch(() => {});
+      const audio = captured.getAudioTracks()[0];
+      if (audio) relayMedia(pc, audio, 'sendonly', 'audio', 'audio/opus');
+      monitorRelay(pc, attempt.signal, {
+        connected() {
+          relayLive = true;
+          announceShare();
+          status(requestAudio && !audio
+            ? 'Sharing video only. Select an audio-capable source and enable audio in the capture picker.'
+            : 'Sharing through the Mumble server.');
+          render();
+        },
+        interrupted() { status('Share interrupted. Reconnecting to the server relay…'); },
+        failed() {
+          stopLocal();
+          status('The screen share could not reach the server media port.');
+        }
+      });
+      await negotiateRelay(pc, attempt.signal, 'publish');
+      return;
+    }
+    announceShare();
+    status(requestAudio && !stream.getAudioTracks().length
+      ? 'Sharing video only. The selected source did not provide audio; choose a source with audio enabled.'
+      : 'Sharing your screen.');
+  } catch (e) {
+    if (attempt.signal.aborted) return;
+    stopLocal();
+    if (e.name !== 'NotAllowedError') report(e); else status('Screen sharing cancelled.');
+  }
+  finally { if (captureLifetime === attempt) { capturePending = false; render(); } }
+}
+
+function receiveTracks(entry) {
+  const remote = new MediaStream();
+  entry.pc.addEventListener('track', ({ track }) => {
+    if (watching !== entry) return;
+    remote.addTrack(track);
+    if ($('remote').srcObject !== remote) $('remote').srcObject = remote;
+    track.addEventListener('ended', () => {
+      if (watching !== entry) return;
+      if (track.kind === 'video') { unwatch(); status('The screen share ended.'); }
+      else player.sync();
+    }, { signal: entry.lifetime.signal });
+    void player.play({ retryAudio: track.kind === 'audio' }); player.sync();
+  }, { signal: entry.lifetime.signal });
+}
+
+async function watch(peer, session) {
+  if (!context.peers.some(p => p.id === peer) || !isToken(session)) return;
+  unwatch();
+  if (context.serverRelay && stream) { status('Stop sharing before watching another screen.'); return; }
+  const entry = { peer, session, lifetime: new AbortController(), pc: null, timeout: null, audioEnergy: 0, audioDuration: 0,
+    requestAcknowledged: false, answerAcknowledged: false, phase: 'Sending screen request…' };
+  watching = entry;
+  $('watch-title').textContent = context.peers.find(p => p.id === peer)?.name || t('Watching');
+  connectionPhase(entry, 'Sending screen request…');
+  render();
+  if (context.serverRelay) {
+    entry.relay = true;
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      entry.pc = pc;
+      connectionPhase(entry, 'Connecting to the server relay…');
+      relayMedia(pc, 'video', 'recvonly', 'video', 'video/vp8');
+      relayMedia(pc, 'audio', 'recvonly', 'audio', 'audio/opus');
+      receiveTracks(entry);
+      monitorRelay(pc, entry.lifetime.signal, {
+        connected() {
+          entry.phase = 'Connected';
+          watchStatus('Waiting for video…');
+          status('Connected to the server relay.');
+          render();
+        },
+        interrupted() { connectionPhase(entry, 'Reconnecting to the server relay…'); },
+        failed() {
+          entry.result = 'The server media connection failed. Check that the server media UDP port is reachable.';
+          unwatch(); status(entry.result);
+        }
+      });
+      await negotiateRelay(pc, entry.lifetime.signal, 'watch', peer);
+    }
+    catch (error) {
+      if (watching === entry) { entry.result = error.message; unwatch(); report(error); }
+    }
+    return;
+  }
+  entry.timeout = setTimeout(() => {
+    if (watching === entry) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(); status(entry.result); }
+  }, 90000);
+  try {
+    await signaler.send(peer, { type: 'request', session });
+    if (watching !== entry) return;
+    entry.requestAcknowledged = true;
+    if (!entry.pc) connectionPhase(entry, 'Request received; waiting for the sharer…');
+  } catch (error) {
+    if (watching === entry) { entry.result = 'The screen request could not be delivered through Mumble. ' + error.message; unwatch(false); status(entry.result); }
+  }
+}
+
+async function handleSignal(peer, message) {
+  if (!context.connected || !context.peers.some(p => p.id === peer) || !isToken(message.session)) return;
+  const session = message.session;
+  if (context.serverRelay) return;
+  if (message.type === 'request') {
+    if (!stream || session !== shareSession) return;
+    if (outgoing.has(peer)) return;
+    if (outgoing.size >= 4) { void send(peer, { type: 'reject', session, reason: 'Four people are already watching.' }); return; }
+    const pc = new RTCPeerConnection(context.rtcConfig);
+    const entry = { pc, session, timeout: null, phase: 'Preparing offer' }; outgoing.set(peer, entry);
+    status('A viewer requested your screen. Preparing the connection…');
+    render();
+    entry.timeout = setTimeout(() => closeOutgoing(peer), 90000);
+    pc.addEventListener('connectionstatechange', () => {
+      if (outgoing.get(peer) !== entry) return;
+      if (pc.connectionState === 'connected') { clearTimeout(entry.timeout); status('Sharing your screen.'); }
+      entry.phase = pc.connectionState === 'connected' ? 'Live' : pc.connectionState;
+      if (['failed', 'closed'].includes(pc.connectionState)) closeOutgoing(peer);
+      render();
+    });
+    try {
+      for (const track of stream.getTracks()) pc.addTransceiver(track, { direction: 'sendonly', streams: [stream],
+        sendEncodings: track.kind === 'video' ? [videoEncoding(track.getSettings().height, false)] : undefined });
+      entry.phase = 'Gathering network addresses';
+      const sdp = await createDescription(pc, true, { progress: text => { entry.note = text; } });
+      if (outgoing.get(peer) === entry && shareSession === session) {
+        entry.phase = 'Sending offer'; status('Sending the connection offer through Mumble…');
+        await signaler.send(peer, { type: 'offer', session, description: sdp });
+        if (outgoing.get(peer) === entry && pc.connectionState !== 'connected') { entry.phase = 'Waiting for answer'; status('Offer received by viewer. Waiting for the reply…'); }
+      }
+    } catch (e) {
+      if (outgoing.get(peer) === entry) {
+        entry.result = e.message;
+        void send(peer, { type: 'reject', session, reason: 'The sharer could not prepare the connection. ' + e.message });
+        closeOutgoing(peer); report(e);
+      }
+    }
+    render(); return;
+  }
+  if (message.type === 'answer') {
+    const entry = outgoing.get(peer);
+    if (entry?.session === session && message.description?.type === 'answer' && typeof message.description.sdp === 'string') {
+      await entry.pc.setRemoteDescription(message.description);
+      await entry.pc.addIceCandidate(null); // Full description: no more trickle candidates will follow.
+    }
+    return;
+  }
+  if (message.type === 'leave') { if (outgoing.get(peer)?.session === session) closeOutgoing(peer); return; }
+  if (watching?.peer !== peer || watching.session !== session) return;
+  const entry = watching;
+  if (message.type === 'reject') { unwatch(false); status(typeof message.reason === 'string' ? message.reason.slice(0, 200) : 'Share unavailable.'); return; }
+  if (message.type === 'bye') { unwatch(false); status('The screen share ended.'); return; }
+  if (message.type !== 'offer' || entry.pc || message.description?.type !== 'offer' || typeof message.description.sdp !== 'string') return;
+  entry.requestAcknowledged = true;
+  connectionPhase(entry, 'Offer received; gathering network addresses…');
+  const pc = new RTCPeerConnection(context.rtcConfig); entry.pc = pc;
+  receiveTracks(entry);
+  pc.addEventListener('connectionstatechange', () => {
+    if (watching !== entry) return;
+    if (pc.connectionState === 'connected') { clearTimeout(entry.timeout); entry.phase = 'Live'; watchStatus('Live'); status('Receiving screen.'); render(); }
+    if (pc.connectionState === 'disconnected') { watchStatus('Reconnecting…'); status('Screen connection interrupted.'); }
+    if (['failed', 'closed'].includes(pc.connectionState)) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(false); status(entry.result); }
+  });
+  try {
+    await pc.setRemoteDescription(message.description);
+    await pc.addIceCandidate(null);
+    const sdp = await createDescription(pc, false, { progress: text => { entry.note = text; }, signal: entry.lifetime.signal });
+    if (watching === entry) {
+      connectionPhase(entry, 'Sending connection reply…');
+      await signaler.send(peer, { type: 'answer', session, description: sdp });
+      if (watching === entry) { entry.answerAcknowledged = true; connectionPhase(entry, 'Messages exchanged; checking the network path…'); }
+    }
+  } catch (e) { if (watching === entry) { entry.result = e.message; unwatch(); report(e); } }
+}
+
+function updateContext(next) {
+  const changed = next.epoch !== context.epoch;
+  if (changed) stopAll();
+  const oldPeers = new Set(context.peers.map(p => p.id));
+  context = next;
+  applyLocale(next.locale);
+  applyTheme();
+  for (const id of oldPeers) if (!context.peers.some(p => p.id === id)) {
+    closeOutgoing(id); if (watching?.peer === id) unwatch(false);
+    signaler.removePeer(id); presence.delete(id);
+  }
+  if (changed) status(context.connected ? 'Ready.' : 'Join a Mumble channel to share.');
+  if (context.connected && (changed || context.peers.some(p => !oldPeers.has(p.id)))) announceShare();
+  render();
+}
+
+bridge?.addEventListener('message', event => {
+  const message = event.data;
+  if (message.type === 'captureGeometry') geometryRequests.get(message.id)?.(message.geometry);
+  if (message.type === 'context') updateContext(message);
+  if (message.type === 'packet' && message.epoch === context.epoch && context.peers.some(p => p.id === message.sender))
+    void signaler.receive(message.sender, message.packet).catch(report);
+  if (message.type === 'error') status(message.message);
+  if (message.type === 'fullscreen') {
+    player.setHostFullscreen(message.enabled === true);
+    updateVoiceOverlay();
+  }
+  if (message.type === 'speaker' && message.epoch === context.epoch) {
+    context.speakers ??= {};
+    if (talkingIcons[message.state]) context.speakers[message.user] = message.state;
+    else delete context.speakers[message.user];
+    updateVoiceOverlay();
+  }
+  if (message.type === 'watchPeer') {
+    const session = liveSession(message.user);
+    if (session && watching?.peer !== message.user) void watch(message.user, session);
+  }
+  if (message.type === 'relay') {
+    const body = message.body;
+    const request = relayRequests.get(body?.id);
+    if (request && body.type === 'answer' && typeof body.sdp === 'string') request.resolve({ type: 'answer', sdp: body.sdp });
+    if (request && body.type === 'error') request.reject(new Error(body.error));
+  }
+});
+$('share').addEventListener('click', () => void startShare());
+$('stop').addEventListener('click', () => { stopLocal(); status('Screen sharing stopped.'); });
+$('unwatch').addEventListener('click', () => { unwatch(); status(stream ? 'Sharing your screen.' : 'Ready.'); });
+$('sound').addEventListener('change', render);
+function renderFill() {
+  const fill = $('watch-section').classList.contains('fill-video');
+  $('fill').setAttribute('aria-pressed', String(fill));
+  $('fill').textContent = t(fill ? 'Fit video' : 'Fill video');
+  $('fill').title = t(fill ? 'Show the entire source image' : 'Fill the display by cropping the video edges');
+}
+$('fill').addEventListener('click', () => {
+  $('watch-section').classList.toggle('fill-video');
+  renderFill();
+});
+for (const [id, control, key] of [['voice-mute', 'mute', 'voiceMuted'], ['voice-deafen', 'deafen', 'voiceDeafened']]) {
+  $(id).addEventListener('click', () => post({ type: 'voiceControl', epoch: context.epoch, control, enabled: !context[key] }));
+}
+$('details').addEventListener('click', () => { refreshDetails(); $('connection-dialog').showModal(); });
+$('close-details').addEventListener('click', () => $('connection-dialog').close());
+$('copy-details').addEventListener('click', () => {
+  refreshDetails(); $('connection-report').select();
+  void navigator.clipboard.writeText($('connection-report').value).catch(() => { $('connection-advice').textContent = t('Press Ctrl+C to copy the selected report.'); });
+});
+$('preview').addEventListener('contextmenu', event => event.preventDefault());
+let readingStats = false;
+setInterval(async () => {
+  if ($('connection-dialog').open) refreshDetails();
+  const entry = watching;
+  if (!entry?.pc || readingStats) return;
+  readingStats = true;
+  try {
+    const stats = await entry.pc.getStats();
+    if (watching !== entry) return;
+    let audioLevel = 0;
+    for (const item of stats.values()) if (item.type === 'inbound-rtp' && !item.isRemote) {
+      if (item.kind === 'audio') {
+        const duration = item.totalSamplesDuration - entry.audioDuration;
+        const energy = item.totalAudioEnergy - entry.audioEnergy;
+        audioLevel = Number.isFinite(item.audioLevel) ? item.audioLevel
+          : duration > 0 && energy >= 0 ? Math.sqrt(energy / duration) : 0;
+        entry.audioDuration = item.totalSamplesDuration || 0;
+        entry.audioEnergy = item.totalAudioEnergy || 0;
+      }
+      if (item.kind === 'video') {
+        entry.media = receivedVideo(item, entry.previousVideo);
+        entry.previousVideo = item;
+        const sourceState = watchedSourceState(entry);
+        if (sourceState && entry.pc.connectionState === 'connected') {
+          watchStatus(sourceState === 'minimized' ? 'Window minimized' : 'Video unavailable');
+        } else if (entry.media.framesDecoded > 0 && entry.pc.connectionState === 'connected') {
+          if (entry.phase !== 'Live') { entry.phase = 'Live'; status('Receiving screen.'); }
+          watchStatus('Live', entry.media);
+        }
+      }
+    }
+    $('audio-level').value = Math.max(0, Math.min(1, audioLevel * 4));
+  } catch { /* A closed or replaced peer has no stats to display. */ }
+  finally { readingStats = false; }
+}, 1000);
+setInterval(() => signaler.tick(), 100);
+setInterval(() => {
+  if (context.connected) announceShare();
+  render();
+}, 20000);
+window.addEventListener('beforeunload', stopAll);
+post({ type: 'ready' });
+if (!bridge) status('Open this panel from the Mumble Screenshare plugin.');
+render();

@@ -1543,7 +1543,8 @@ void MumbleAPI::sendData_v_1_0_x(mumble_plugin_id_t callerID, mumble_connection_
 	VERIFY_CONNECTION(connection);
 	ENSURE_CONNECTION_SYNCHRONIZED(connection);
 
-	if (dataLength > Mumble::Plugins::PluginMessage::MAX_DATA_LENGTH) {
+	const bool screenShareSignal = std::strcmp(dataID, "org.mumble.screenshare.relay.v1") == 0;
+	if (dataLength > (screenShareSignal ? 24576 : Mumble::Plugins::PluginMessage::MAX_DATA_LENGTH)) {
 		EXIT_WITH(MUMBLE_EC_DATA_TOO_BIG);
 	}
 	if (std::strlen(dataID) > Mumble::Plugins::PluginMessage::MAX_DATA_ID_LENGTH) {

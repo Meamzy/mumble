@@ -34,6 +34,11 @@ QHash< const ClientUser *, ModelItem * > ModelItem::c_qhUsers;
 QHash< const ClientUser *, QList< ModelItem * > > ModelItem::s_userProxies;
 bool ModelItem::bUsersTop = false;
 
+#ifdef Q_OS_WIN
+bool screenShareUserIsLive(unsigned session);
+QIcon screenShareIcon(const QColor &color);
+#endif
+
 ModelItem::ModelItem(Channel *c) {
 	this->cChan      = c;
 	this->pUser      = nullptr;
@@ -480,7 +485,11 @@ QVariant UserModel::data(const QModelIndex &idx, int role) const {
 					// Get the channel the user/listener is in
 					const Channel *parentChannel = item->parent ? item->parent->cChan : nullptr;
 
-					return createDisplayString(*p, item->isListener, parentChannel);
+					auto name = createDisplayString(*p, item->isListener, parentChannel);
+#ifdef Q_OS_WIN
+					if (!item->isListener && screenShareUserIsLive(p->uiSession)) name += tr(" [Live]");
+#endif
+					return name;
 				}
 
 				// Most of the following icons are for non-listeners (as listeners are merely proxies) only
@@ -492,6 +501,12 @@ QVariant UserModel::data(const QModelIndex &idx, int role) const {
 					l << qiPrioritySpeaker;
 				if (p->bRecording)
 					l << qiRecording;
+#ifdef Q_OS_WIN
+				if (!item->isListener && screenShareUserIsLive(p->uiSession)) {
+					static const auto icon = screenShareIcon(QColor(48, 155, 94));
+					l << icon;
+				}
+#endif
 				// ClientUser doesn't contain a push-to-mute
 				// state because it isn't sent to the server.
 				// We can show the icon only for the local user.
@@ -520,7 +535,13 @@ QVariant UserModel::data(const QModelIndex &idx, int role) const {
 				if (item->isListener) {
 					return tr("Channel Listener");
 				}
-				return Mumble::Accessibility::userToText(p);
+				{
+					auto text = Mumble::Accessibility::userToText(p);
+#ifdef Q_OS_WIN
+					if (screenShareUserIsLive(p->uiSession)) text += tr(" [Live]");
+#endif
+					return text;
+				}
 			case Qt::AccessibleDescriptionRole:
 				if (item->isListener) {
 					return tr("This channel listener belongs to %1").arg(Mumble::Accessibility::userToText(p));

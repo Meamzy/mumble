@@ -66,6 +66,8 @@
 
 #ifdef Q_OS_WIN
 #	include <shellapi.h>
+
+void setScreenShareLocale(const QLocale &locale);
 #endif
 
 
@@ -643,6 +645,10 @@ int main(int argc, char **argv) {
 
 	qWarning("Locale is \"%s\" (System: \"%s\")", qUtf8Printable(settingsLocale.name()),
 			 qUtf8Printable(systemLocale.name()));
+
+#ifdef Q_OS_WIN
+	setScreenShareLocale(settingsLocale);
+#endif
 
 	Mumble::Translations::LifetimeGuard translationGuard =
 		Mumble::Translations::installTranslators(settingsLocale, a, extraTranslationDirs);

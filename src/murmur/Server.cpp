@@ -1658,6 +1658,7 @@ void Server::connectionClosed(QAbstractSocket::SocketError err, const QString &r
 
 	ServerUser *u = static_cast< ServerUser * >(c);
 
+	screenShareLeave(u->uiSession);
 	log(u, QString("Connection closed: %1 [%2]").arg(reason).arg(err));
 
 	setLastDisconnect(u);
@@ -1994,6 +1995,8 @@ bool Server::unregisterUser(int id) {
 void Server::userEnterChannel(User *p, Channel *c, MumbleProto::UserState &mpus) {
 	if (p->cChannel == c)
 		return;
+
+	screenShareLeave(p->uiSession);
 
 	Channel *old = p->cChannel;
 

@@ -4,6 +4,9 @@
 // Mumble source tree or at <https://www.mumble.info/LICENSE>.
 
 #include "PluginConfig.h"
+#ifdef Q_OS_WIN
+#include "MumbleScreenShareBuiltin.h"
+#endif
 
 #include "Log.h"
 #include "MainWindow.h"
@@ -217,6 +220,9 @@ void PluginConfig::refillPluginList() {
 	const QVector< const_plugin_ptr_t > plugins = Global::get().pluginManager->getPlugins(true);
 
 	foreach (const_plugin_ptr_t currentPlugin, plugins) {
+#ifdef Q_OS_WIN
+		if (currentPlugin->getFilePath() == ScreenShareBuiltin::path()) continue;
+#endif
 		QTreeWidgetItem *i = new QTreeWidgetItem(qtwPlugins);
 		i->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
 		i->setCheckState(1, currentPlugin->isLoaded() ? Qt::Checked : Qt::Unchecked);

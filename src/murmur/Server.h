@@ -89,7 +89,12 @@ public:
 	void execute();
 };
 
+namespace screen_share { class Relay; }
+
 class Server : public QThread {
+	std::shared_ptr<screen_share::Relay> screenShareRelay;
+	void screenShareMessage(ServerUser *user, const std::string &data);
+	void screenShareLeave(unsigned int session);
 private:
 	Q_OBJECT
 	Q_DISABLE_COPY(Server)

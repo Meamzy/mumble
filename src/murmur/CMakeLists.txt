@@ -79,6 +79,15 @@ target_include_directories(mumble-server PRIVATE
 )
 
 target_link_libraries(mumble-server PRIVATE shared Qt5::Sql)
+set(BUILD_SHARED_LIBS OFF)
+set(NO_EXAMPLES ON)
+set(NO_TESTS ON)
+set(NO_WEBSOCKET ON)
+add_subdirectory("${SCREEN_SHARE_MEDIA_SOURCE}" "${CMAKE_BINARY_DIR}/libdatachannel" EXCLUDE_FROM_ALL)
+target_link_libraries(mumble-server PRIVATE LibDataChannel::LibDataChannel)
+set_property(TARGET mumble-server PROPERTY CXX_STANDARD 17)
+target_include_directories(mumble-server SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/3rdparty/nlohmann_json/include")
+
 
 if(static)
 	# MariaDB and MySQL

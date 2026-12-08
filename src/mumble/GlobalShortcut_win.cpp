@@ -16,6 +16,8 @@
 
 #include "GlobalShortcut_win.h"
 
+#include <QDebug>
+
 #include "Global.h"
 
 #ifdef USE_GKEY

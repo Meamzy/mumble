@@ -54,7 +54,7 @@ def main():
         f.write('<qresource>\n')
 
         for fn in flags:
-            f.write('<file alias="{0}">{1}</file>\n'.format('flags/' + fn, os.path.relpath(os.path.join(args.flag_dir, fn), output_directory)))
+            f.write('<file alias="{0}">{1}</file>\n'.format('flags/' + fn, os.path.abspath(os.path.join(args.flag_dir, fn)).replace(os.sep, '/')))
 
         f.write('</qresource>\n')
         f.write('</RCC>\n')

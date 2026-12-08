@@ -1,0 +1,5 @@
+/.deps/
+/.tools/
+/build/
+/settings.json
+__pycache__/

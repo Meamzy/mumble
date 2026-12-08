@@ -5003,6 +5003,18 @@ The setting only applies for new messages, the already shown ones will retain th
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Share Screen</source>
+        <translation>Поделиться экраном</translation>
+    </message>
+    <message>
+        <source>Show or hide screen sharing</source>
+        <translation>Показать или скрыть панель трансляции</translation>
+    </message>
+    <message>
+        <source>Watch Screen Share</source>
+        <translation>Смотреть трансляцию</translation>
+    </message>
+    <message>
         <source>Root</source>
         <translation>Корень</translation>
     </message>
@@ -9495,6 +9507,10 @@ An access token is a text string, which can be used as a password for very simpl
 </context>
 <context>
     <name>UserModel</name>
+    <message>
+        <source> [Live]</source>
+        <translation> [В эфире]</translation>
+    </message>
     <message>
         <source>This is a user connected to the server. The icon to the left of the user indicates whether or not they are talking:</source>
         <translation>Пользователь, подключённый к серверу. Иконка слева от пользователя показывает говорит он или нет:</translation>

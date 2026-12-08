@@ -7,6 +7,9 @@
 
 #include "LegacyPlugin.h"
 #include "PluginManager.h"
+#ifdef Q_OS_WIN
+#include "MumbleScreenShareBuiltin.h"
+#endif
 #include <QByteArray>
 #include <QChar>
 #include <QDir>
@@ -273,6 +276,9 @@ bool PluginManager::selectActivePositionalDataPlugin() {
 #define LOG_FOUND_BUILTIN(plugin) LOG_FOUND(plugin, QString::fromLatin1("<builtin>"), "built-in ")
 void PluginManager::rescanPlugins() {
 	clearPlugins();
+#ifdef Q_OS_WIN
+	plugin_id_t screenShareId;
+#endif
 
 	{
 		QWriteLocker lock(&m_pluginCollectionLock);
@@ -283,6 +289,9 @@ void PluginManager::rescanPlugins() {
 
 			for (int k = 0; k < currentList.size(); k++) {
 				QFileInfo currentInfo = currentList[k];
+#ifdef Q_OS_WIN
+				if (currentInfo.completeBaseName().compare(QStringLiteral("MumbleScreenshare"), Qt::CaseInsensitive) == 0) continue;
+#endif
 
 				if (!QLibrary::isLibrary(currentInfo.absoluteFilePath())) {
 					// consider only files that actually could be libraries
@@ -322,6 +331,11 @@ void PluginManager::rescanPlugins() {
 			}
 		}
 
+#ifdef Q_OS_WIN
+		auto screenShare = std::shared_ptr<ScreenShareBuiltin>(Plugin::createNew<ScreenShareBuiltin>());
+		screenShareId = screenShare->getID();
+		m_pluginHashMap.insert(screenShareId, screenShare);
+#endif
 		// handle built-in plugins
 #ifdef USE_MANUAL_PLUGIN
 		try {
@@ -341,6 +355,11 @@ void PluginManager::rescanPlugins() {
 
 	QReadLocker readLock(&m_pluginCollectionLock);
 
+#ifdef Q_OS_WIN
+	readLock.unlock();
+	if (!loadPlugin(screenShareId)) qWarning("Could not start built-in screen sharing");
+	readLock.relock();
+#endif
 	// load plugins based on settings
 	// iterate over all plugins that have saved settings
 	auto it = Global::get().s.qhPluginSettings.constBegin();

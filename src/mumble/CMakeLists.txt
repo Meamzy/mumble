@@ -383,6 +383,14 @@ target_sources(mumble PRIVATE "ApplicationPalette.h")
 target_include_directories(mumble PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_link_libraries(mumble mumble_client_object_lib)
+if(WIN32)
+    set(SCREEN_SHARE_EMBEDDED ON)
+    add_subdirectory("${SCREEN_SHARE_PROJECT}" "${CMAKE_BINARY_DIR}/screen-share" EXCLUDE_FROM_ALL)
+    unset(SCREEN_SHARE_EMBEDDED)
+    target_sources(mumble PRIVATE "${SCREEN_SHARE_RESOURCE}")
+    target_link_libraries(mumble MumbleScreenshare)
+endif()
+
 
 target_compile_definitions(mumble_client_object_lib
 	PUBLIC

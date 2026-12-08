@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; connect-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Mumble · Screen share</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="toolbar" role="toolbar" aria-label="Screen sharing">
+    <button id="share" disabled title="Choose a screen or window to share">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="11" rx="1"/><path d="M6 17h8M10 14v3m0-12v7m-3-4 3-3 3 3"/></svg>
+      Share screen
+    </button>
+    <button id="stop" hidden><span class="stop-icon" aria-hidden="true"></span>Stop sharing</button>
+    <span class="toolbar-separator" aria-hidden="true"></span>
+    <label class="quality-label" for="quality">Quality:</label>
+    <select id="quality" title="Requested resolution and frame rate">
+      <option value="1080" selected>1080p · 30 fps</option>
+    </select>
+    <select id="capture-source" aria-label="Capture source" title="For a fullscreen game, select the display it runs on">
+      <option value="window">Window</option>
+      <option value="monitor">Fullscreen game</option>
+    </select>
+    <label class="check" title="Request audio from the source you choose in the capture picker."><input type="checkbox" id="sound">Share audio</label>
+    <select id="theme" class="theme-select" aria-label="Color theme" title="Match your Mumble theme">
+      <option value="dark">Dark</option><option value="lite">Lite</option><option value="system">System</option>
+    </select>
+  </div>
+  <p id="audio-note" class="audio-note" hidden>Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.</p>
+  <main>
+    <aside class="channel-pane" aria-labelledby="channel-title">
+      <div class="pane-title"><h1 id="channel-title">Channel</h1><span id="peer-count"></span></div>
+      <div class="user-list">
+        <table aria-label="Channel users and screen shares">
+          <thead><tr><th scope="col">User</th><th scope="col">Screen</th></tr></thead>
+          <tbody id="people"></tbody>
+        </table>
+        <p id="empty">No other users in this channel.</p>
+      </div>
+    </aside>
+    <div id="workspace" class="workspace">
+      <section id="idle-pane" class="idle-pane" aria-labelledby="idle-title">
+        <div>
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="7" width="38" height="27" rx="1"/><path d="M15 42h18M24 34v8"/></svg>
+          <h2 id="idle-title">No screen selected</h2>
+          <p id="idle-help">Share your screen, or choose Watch beside someone in the channel.</p>
+        </div>
+      </section>
+      <section id="watch-section" class="video-pane" hidden aria-labelledby="watch-title">
+        <header class="viewer-header">
+          <div class="stream-identity">
+            <h2 id="watch-title">Watching</h2>
+            <span id="watch-status"></span>
+          </div>
+        </header>
+        <div class="video-surface viewer-stage">
+          <div class="viewer-picture">
+            <video id="remote" autoplay playsinline disablepictureinpicture disableremoteplayback tabindex="0" aria-label="Live screen share" aria-describedby="video-help source-status" aria-controls="volume-menu"></video>
+            <div id="held-picture" aria-hidden="true" hidden><canvas id="held-frame" width="0" height="0" hidden></canvas></div>
+            <span id="source-status" role="status" aria-atomic="true"></span>
+          </div>
+          <span id="video-help" hidden>Double-click for full screen. Right-click or press Shift+F10 for stream volume.</span>
+          <ul id="voice-overlay" aria-label="Mumble channel roster" tabindex="0"></ul>
+          <div id="volume-menu" role="group" aria-labelledby="volume-label" tabindex="-1" hidden>
+            <label id="volume-label" for="menu-volume">Stream volume</label>
+            <span id="volume-value" aria-hidden="true">80%</span>
+            <input id="menu-volume" type="range" min="0" max="100" value="80">
+          </div>
+          <button id="enable-video" hidden>Show live video</button>
+          <div class="live-controls" role="group" aria-label="Live screen controls">
+            <div class="watch-session-control">
+              <button id="unwatch" aria-label="Stop watching" title="Stop watching">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="1"/></svg><span>Stop watching</span>
+              </button>
+            </div>
+            <div class="voice-controls" role="group" aria-label="Mumble voice">
+              <button id="voice-mute" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2" width="5" height="9.5" rx="2.5"/><path d="M5 8.5v1a5 5 0 0 0 10 0v-1M10 15v2.5m-3 0h6"/><path class="off-mark" d="M2.5 2.5l15 15"/></svg><span>Mute mic</span></button>
+              <button id="voice-deafen" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11V9a7 7 0 0 1 14 0v2"/><rect x="2.5" y="10" width="4" height="6" rx="1"/><rect x="13.5" y="10" width="4" height="6" rx="1"/><path class="off-mark" d="M2.5 2.5l15 15"/></svg><span>Deafen</span></button>
+            </div>
+            <button id="mute" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 7h3.8L11 3.5v13l-4.7-3.5H2.5z"/><path class="sound-waves" d="M13.5 7a4 4 0 0 1 0 6M16 4.5a7.5 7.5 0 0 1 0 11"/><path class="off-mark" d="m13.5 7.5 4 5m0-5-4 5"/></svg><span>Mute stream</span></button>
+            <input id="volume" type="range" min="0" max="100" value="80" aria-label="Stream volume" disabled>
+            <span id="remote-audio">No audio</span>
+            <meter id="audio-level" min="0" max="1" value="0" aria-label="Received audio level" hidden></meter>
+            <button id="fill" aria-pressed="false" title="Fill the display by cropping the video edges">Fill video</button>
+            <button id="fullscreen" aria-label="Full screen" title="Full screen" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path class="expand" d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/><path class="collapse" d="M3 7h4V3m6 0v4h4M7 17v-4H3m14 0h-4v4"/></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="preview-section" class="video-pane" hidden aria-labelledby="preview-title">
+        <div class="pane-title"><h2 id="preview-title">Your screen</h2><span id="capture-audio"></span><span id="viewers"></span></div>
+        <div class="video-surface"><video id="preview" autoplay muted playsinline disablepictureinpicture disableremoteplayback></video></div>
+      </section>
+    </div>
+  </main>
+  <footer class="statusbar">
+    <span class="connection-status"><span id="connection-light" class="connection-light" aria-hidden="true"></span><span id="connection">Not connected</span></span>
+    <span id="status" role="status" aria-live="polite">Join a Mumble channel to share.</span>
+    <button id="details" title="Show connection setup details">Details</button>
+  </footer>
+  <dialog id="connection-dialog" aria-labelledby="details-title">
+    <h2 id="details-title">Connection details</h2>
+    <p id="connection-advice"></p>
+    <textarea id="connection-report" readonly spellcheck="false" aria-label="Connection report"></textarea>
+    <div class="dialog-buttons"><button id="copy-details">Copy details</button><button id="close-details">Close</button></div>
+  </dialog>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

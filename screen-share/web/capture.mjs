@@ -1,0 +1,234 @@
+const MAX_OUTPUT_EDGE = 4096;
+const RECT_TOLERANCE = 2;
+
+function outputSize(width, height, minimum) {
+  const longEdge = Math.ceil(minimum * 16 / 9 / 2) * 2;
+  const scale = Math.max(longEdge / width, minimum / height);
+  const even = value => Math.max(2, 2 * Math.round(value / 2));
+  const result = [even(width * scale), even(height * scale)];
+  if (Math.max(...result) > MAX_OUTPUT_EDGE) {
+    throw new Error('This source is too wide or tall for the required video size. Choose a window or display with a less extreme aspect ratio.');
+  }
+  return result;
+}
+
+function captureBounds(geometry, rect) {
+  if (!geometry) return undefined;
+  const candidates = [geometry.visible, geometry.outer,
+    Array.isArray(geometry.client) ? [...geometry.client, 0, 0, 0, 0] : null];
+  const matches = [];
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate) || candidate.length !== 6 || !candidate.every(Number.isFinite)) continue;
+    const [width, height, left, top, right, bottom] = candidate;
+    if (width <= 0 || height <= 0 || Math.min(left, top, right, bottom) < 0 ||
+        left + right >= width || top + bottom >= height) continue;
+    const absoluteError = Math.abs(rect.width - width) + Math.abs(rect.height - height);
+    if (absoluteError <= RECT_TOLERANCE) matches.push({ candidate, score: absoluteError });
+  }
+  matches.sort((a, b) => a.score - b.score);
+  const candidate = matches[0]?.candidate ?? paddedWindowBounds(geometry, rect);
+  if (!candidate) return undefined;
+  const [width, height, left, top, right, bottom] = candidate;
+  if (!left && !top && !right && !bottom) return rect;
+  // Align inwards for subsampled video without exposing pixels outside the client area.
+  const inward = value => 2 * Math.ceil(value / 2);
+  const x = inward(rect.x + rect.width * left / width);
+  const y = inward(rect.y + rect.height * top / height);
+  const xEnd = 2 * Math.floor((rect.x + rect.width * (1 - right / width)) / 2);
+  const yEnd = 2 * Math.floor((rect.y + rect.height * (1 - bottom / height)) / 2);
+  return xEnd > x && yEnd > y ? { x, y, width: xEnd - x, height: yEnd - y } : undefined;
+}
+
+function paddedWindowBounds({visible, outer, client}, rect) {
+  if (!visible || !outer || !client) return undefined;
+  const [width, height] = [rect.width, rect.height];
+  const inRange = (value, min, max) => value >= min - RECT_TOLERANCE && value <= max + RECT_TOLERANCE;
+  if (!inRange(width, visible[0], outer[0]) || !inRange(height, visible[1], outer[1]) ||
+      visible[2] !== visible[4] || outer[2] !== outer[4] || visible[3] !== outer[3]) return undefined;
+  // Windows capture can retain some invisible resize padding on each side.
+  // Use the common caption height and the known, horizontally centered client rectangle.
+  const side = (width - client[0]) / 2;
+  const top = visible[3];
+  const bottom = height - top - client[1];
+  if (side < 0 || bottom < 0) return undefined;
+  return [width, height, side, top, side, bottom];
+}
+
+function cancelIfAborted(signal) {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Capture was cancelled.', 'AbortError');
+}
+
+export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceState, signal, minimum = 1080 } = {}) {
+  cancelIfAborted(signal);
+  if (!Number.isFinite(minimum) || minimum < 2 || minimum > MAX_OUTPUT_EDGE) throw new RangeError('Invalid capture size.');
+  if (typeof MediaStreamTrackProcessor !== 'function' || typeof MediaStreamTrackGenerator !== 'function' ||
+      typeof VideoFrame !== 'function') {
+    throw new Error('Update the Microsoft Edge WebView2 Runtime to share a window or display at this video size.');
+  }
+
+  const settings = sourceTrack.getSettings();
+  if (!['window', 'monitor', 'browser'].includes(settings.displaySurface)) {
+    throw new Error('Could not verify the capture source. Choose the window or display again.');
+  }
+  const isWindow = settings.displaySurface === 'window';
+  const chooseAgain = isWindow
+    ? 'Could not identify the window’s client area. Choose the window again, or use fullscreen game or display mode.'
+    : 'No video frames arrived. Keep the source visible and choose the display again.';
+  if (isWindow && typeof getWindowGeometry !== 'function') throw new Error(chooseAgain);
+  let closed = false;
+  let geometry = null;
+  let geometryPending;
+  let geometryPoll;
+  let lastGeometryRequest = -Infinity;
+  let windowState = '';
+  let muted = sourceTrack.muted;
+  let blockedBy = '';
+  let interruption = 0;
+  let reportedState = '';
+
+  function reportSourceState(state) {
+    if (reportedState === state) return;
+    reportedState = state;
+    onSourceState?.(state);
+  }
+  function checkSourceState() {
+    const state = windowState || (muted ? 'unavailable' : '');
+    if (blockedBy === state) return;
+    blockedBy = state;
+    if (state) {
+      ++interruption;
+      reportSourceState(state);
+    }
+  }
+  function updateMute() {
+    muted = sourceTrack.muted;
+    checkSourceState();
+  }
+  function updateWindowGeometry(result) {
+    if (closed) return;
+    geometry = result?.state ? null : result;
+    windowState = result?.state === 'minimized' ? 'minimized' : geometry ? '' : 'unavailable';
+    checkSourceState();
+  }
+  const refreshGeometry = () => {
+    if (!isWindow || closed || geometryPending || performance.now() - lastGeometryRequest < 250) return;
+    lastGeometryRequest = performance.now();
+    const label = sourceTrack.label;
+    let deadline;
+    geometryPending = Promise.race([
+      Promise.resolve().then(() => getWindowGeometry(label)),
+      new Promise(resolve => { deadline = setTimeout(() => resolve(null), 650); })
+    ]).then(updateWindowGeometry, () => updateWindowGeometry(null)).finally(() => {
+      clearTimeout(deadline);
+      geometryPending = undefined;
+    });
+  };
+
+  const processor = new MediaStreamTrackProcessor({ track: sourceTrack, maxBufferSize: 1 });
+  const track = new MediaStreamTrackGenerator({ kind: 'video' });
+  const reader = processor.readable.getReader();
+  const writer = track.writable.getWriter();
+  let cropped = false;
+  let lastVisible;
+  let lastGeometry;
+  let region;
+  let output;
+  let delivered = false;
+  let startupResolve;
+  let startupReject;
+  const started = new Promise((resolve, reject) => { startupResolve = resolve; startupReject = reject; });
+  const startupTimer = setTimeout(() => {
+    finishStartup(new Error(chooseAgain));
+    close();
+  }, 4000);
+  function finishStartup(error) {
+    if (!startupResolve) return;
+    clearTimeout(startupTimer);
+    if (error) startupReject(error);
+    else startupResolve();
+    startupResolve = startupReject = undefined;
+  }
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(geometryPoll);
+    finishStartup(signal?.aborted
+      ? signal.reason ?? new DOMException('Capture was cancelled.', 'AbortError') : new Error(chooseAgain));
+    sourceTrack.removeEventListener('ended', close);
+    sourceTrack.removeEventListener('mute', updateMute);
+    sourceTrack.removeEventListener('unmute', updateMute);
+    signal?.removeEventListener('abort', close);
+    track.stop();
+    void reader.cancel().catch(() => {});
+    void writer.abort().catch(() => {});
+  };
+  sourceTrack.addEventListener('ended', close, { once: true });
+  sourceTrack.addEventListener('mute', updateMute);
+  sourceTrack.addEventListener('unmute', updateMute);
+  signal?.addEventListener('abort', close, { once: true });
+  if (signal?.aborted || sourceTrack.readyState === 'ended') {
+    close();
+  } else {
+    checkSourceState();
+    if (isWindow && !closed) {
+      refreshGeometry();
+      geometryPoll = setInterval(refreshGeometry, 500);
+    }
+  }
+
+  async function deliverFrames() {
+    try {
+      while (!closed) {
+        const { value: frame, done } = await reader.read();
+        if (done) break;
+        let outputFrame;
+        try {
+          if (closed || blockedBy) continue;
+          const visible = frame.visibleRect;
+          if (visible.width <= 2 || visible.height <= 2) { refreshGeometry(); continue; }
+          const resized = !lastVisible || visible.x !== lastVisible.x || visible.y !== lastVisible.y ||
+            visible.width !== lastVisible.width || visible.height !== lastVisible.height;
+          if (resized) refreshGeometry();
+          if (resized || geometry !== lastGeometry) {
+            lastVisible = visible;
+            lastGeometry = geometry;
+            region = isWindow ? captureBounds(geometry, visible) : visible;
+            cropped = !!region && region !== visible;
+            if (region) output = outputSize(region.width, region.height, minimum);
+          }
+          if (!region) { refreshGeometry(); continue; }
+          const [width, height] = output;
+          if (cropped || frame.displayWidth !== width || frame.displayHeight !== height) {
+            // Chromium applies the visible rectangle and display size on the media path.
+            // A canvas round trip would convert the frame to RGB and paint it on the UI thread.
+            const options = { displayWidth: width, displayHeight: height };
+            if (cropped) options.visibleRect = region;
+            outputFrame = new VideoFrame(frame, options);
+          }
+          // Display capture and the RTP sender already cap cadence. Keep the latest frame
+          // under backpressure without applying another frame-drop clock in between.
+          const currentInterruption = interruption;
+          await writer.write(outputFrame ?? frame);
+          if (reportedState && !closed && !blockedBy && interruption === currentInterruption) reportSourceState('');
+          delivered = true;
+          finishStartup();
+        } finally {
+          outputFrame?.close();
+          frame.close();
+        }
+      }
+    } catch (error) {
+      finishStartup(error);
+    } finally {
+      const unexpectedEnd = delivered && !closed;
+      close();
+      reader.releaseLock();
+      writer.releaseLock();
+      if (unexpectedEnd) track.dispatchEvent(new Event('ended'));
+    }
+  }
+  void deliverFrames().catch(() => {});
+  await started;
+  cancelIfAborted(signal);
+  return { track, close, get cropped() { return cropped; } };
+}

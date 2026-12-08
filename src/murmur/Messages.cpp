@@ -2407,10 +2407,17 @@ void Server::msgServerConfig(ServerUser *, MumbleProto::ServerConfig &) {
 void Server::msgSuggestConfig(ServerUser *, MumbleProto::SuggestConfig &) {
 }
 
+#include "ScreenShareServer.inc"
+
 void Server::msgPluginDataTransmission(ServerUser *uSource, MumbleProto::PluginDataTransmission &msg) {
 	ZoneScoped;
 
 	MSG_SETUP_NO_UNIDLE(ServerUser::Authenticated);
+
+	if (msg.has_dataid() && msg.dataid() == screen_share::DataId) {
+		if (msg.has_data() && !uSource->m_pluginMessageBucket.ratelimit(1)) screenShareMessage(uSource, msg.data());
+		return;
+	}
 
 	// A client's plugin has sent us a message that we shall delegate to its receivers
 
