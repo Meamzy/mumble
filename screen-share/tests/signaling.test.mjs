@@ -187,6 +187,20 @@ test('presence carries temporary source state with its share session', async () 
   assert.deepEqual(seen, [[5, session, 'minimized'], [5, session, ''], [5, '', '']]);
 });
 
+test('relay-only signaling accepts presence without processing peer offers', async () => {
+  const seen = [];
+  const endpoint = new Signaler({
+    transmit() {}, message: () => assert.fail('Unexpected peer message'), acceptMessages: () => false,
+    presence: (...state) => seen.push(state)
+  });
+  const session = token();
+  await endpoint.receive(7, JSON.stringify({ v: 1, t: 'p', s: session }));
+  for (const fragment of await encode({ type: 'request', session })) await endpoint.receive(7, fragment);
+  assert.deepEqual(seen, [[7, session, '']]);
+  assert.equal(endpoint.assemblies.size, 0);
+  assert.equal(endpoint.queue.length, 0);
+});
+
 test('rejects messages over the decompressed signalling size limit', async () => {
   await assert.rejects(encode({ data: 'x'.repeat(40000) }), /exceeds limit/);
 });

@@ -12,10 +12,12 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,6 +33,7 @@ namespace fs = std::filesystem;
 namespace {
 constexpr wchar_t WindowClass[] = L"MumbleScreensharePluginV1";
 constexpr wchar_t AppOrigin[] = L"https://mumble-share.localhost";
+constexpr wchar_t AppRoot[] = L"https://mumble-share.localhost/";
 constexpr wchar_t Page[] = L"https://mumble-share.localhost/index.html";
 constexpr char DataID[] = "org.mumble.screenshare.v1";
 constexpr char RelayID[] = "org.mumble.screenshare.relay.v1";
@@ -45,11 +48,11 @@ using ScreenShareDark = BOOL(__cdecl *)();
 using ScreenShareFullscreen = BOOL(__cdecl *)(BOOL);
 using ScreenShareLocale = const char *(__cdecl *)();
 constexpr size_t PacketLimit = 900;
+constexpr size_t PacketQueueLimit = 64;
 MumbleAPI api{};
 mumble_plugin_id_t pluginID = 0;
 HMODULE module = nullptr;
 std::atomic<HWND> callbackWindow{ nullptr };
-std::atomic<unsigned> queuedPackets{ 0 };
 bool comInitialized = false;
 
 json captureWindowGeometry(const std::string& label) {
@@ -64,7 +67,11 @@ json captureWindowGeometry(const std::string& label) {
     const auto window = reinterpret_cast<HWND>(raw);
     static const json unavailable = {{"state", "unavailable"}};
     if (!IsWindow(window) || GetAncestor(window, GA_ROOT) != window) return unavailable;
-    if (IsIconic(window)) return {{"state", "minimized"}};
+    DWORD process = 0;
+    const auto thread = GetWindowThreadProcessId(window, &process);
+    if (!thread || !process) return unavailable;
+    const auto identity = std::to_string(process) + ":" + std::to_string(thread);
+    if (IsIconic(window)) return {{"state", "minimized"}, {"identity", identity}};
     DWORD cloaked = 0;
     if (!IsWindowVisible(window) ||
         (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)) return unavailable;
@@ -83,7 +90,9 @@ json captureWindowGeometry(const std::string& label) {
     POINT topLeft{client.left, client.top}, bottomRight{client.right, client.bottom};
     clientValid = clientValid && ClientToScreen(window, &topLeft) && ClientToScreen(window, &bottomRight);
     setDpi(oldDpi);
-    if (!clientValid || bottomRight.x <= topLeft.x || bottomRight.y <= topLeft.y) return unavailable;
+    DWORD measuredProcess = 0;
+    if (!clientValid || bottomRight.x <= topLeft.x || bottomRight.y <= topLeft.y ||
+        GetWindowThreadProcessId(window, &measuredProcess) != thread || measuredProcess != process) return unavailable;
 
     const auto candidate = [&](const RECT& bounds, bool valid) -> json {
         if (!valid || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return nullptr;
@@ -91,11 +100,13 @@ json captureWindowGeometry(const std::string& label) {
                             (std::max)(0L, topLeft.x - bounds.left), (std::max)(0L, topLeft.y - bounds.top),
                             (std::max)(0L, bounds.right - bottomRight.x), (std::max)(0L, bounds.bottom - bottomRight.y)});
     };
-    return {{"visible", candidate(visible, visibleValid)}, {"outer", candidate(outer, outerValid)},
+    return {{"identity", identity}, {"visible", candidate(visible, visibleValid)}, {"outer", candidate(outer, outerValid)},
             {"client", json::array({bottomRight.x - topLeft.x, bottomRight.y - topLeft.y})}};
 }
 
 struct Packet { mumble_connection_t connection; mumble_userid_t sender; std::string body; bool relay; };
+std::mutex packetQueueMutex;
+std::deque<Packet> packetQueue;
 struct State {
     HWND window = nullptr;
     bool alive = true, ready = false, connected = false, visible = true, stoppedAnnouncement = false;
@@ -149,17 +160,24 @@ constexpr EmbeddedPage embeddedPages[] = {
     {L"talking_alt.svg", IDR_TALKING_ALT, L"image/svg+xml"},
     {L"talking_muted.svg", IDR_TALKING_MUTED, L"image/svg+xml"}
 };
+bool isEmbeddedDocument(const wchar_t* uri) { return uri && wcscmp(uri, Page) == 0; }
+bool isEmbeddedOrigin(const wchar_t* uri) {
+    return uri && (wcscmp(uri, AppOrigin) == 0 || wcscmp(uri, AppRoot) == 0 || isEmbeddedDocument(uri));
+}
 HRESULT serveResource(ICoreWebView2WebResourceRequestedEventArgs* args, ICoreWebView2Environment* environment) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
-    if (FAILED(args->get_Request(&request))) return E_FAIL;
+    if (FAILED(args->get_Request(&request)) || !request) return E_FAIL;
     LPWSTR uri = nullptr;
+    LPWSTR method = nullptr;
     request->get_Uri(&uri);
+    request->get_Method(&method);
     const std::wstring address = uri ? uri : L"";
+    const bool isGet = method && wcscmp(method, L"GET") == 0;
     CoTaskMemFree(uri);
-    constexpr wchar_t origin[] = L"https://mumble-share.localhost/";
+    CoTaskMemFree(method);
     const EmbeddedPage* page = nullptr;
-    if (address.rfind(origin, 0) == 0) {
-        const auto path = address.substr(wcslen(origin));
+    if (isGet && address.rfind(AppRoot, 0) == 0) {
+        const auto path = address.substr(wcslen(AppRoot));
         for (const auto& candidate : embeddedPages) if (path == candidate.path) { page = &candidate; break; }
     }
     ComPtr<IStream> stream;
@@ -169,9 +187,15 @@ HRESULT serveResource(ICoreWebView2WebResourceRequestedEventArgs* args, ICoreWeb
         const auto bytes = loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr;
         const auto size = resource ? SizeofResource(module, resource) : 0;
         if (bytes && size) stream.Attach(SHCreateMemStream(bytes, size));
-        if (!stream) { trace("Embedded resource missing " + std::to_string(page->id)); return E_FAIL; }
+        if (!stream) {
+            trace("Embedded resource missing " + std::to_string(page->id));
+            page = nullptr;
+        }
     }
-    std::wstring headers = L"Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Type: ";
+    std::wstring headers = L"Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+        L"Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; "
+        L"img-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'\r\n"
+        L"Permissions-Policy: camera=(), microphone=(), display-capture=(self)\r\nContent-Type: ";
     headers += page ? page->contentType : L"text/plain; charset=utf-8";
     ComPtr<ICoreWebView2WebResourceResponse> response;
     const auto result = environment->CreateWebResourceResponse(stream.Get(), page ? 200 : 404,
@@ -453,19 +477,34 @@ void createController(const std::shared_ptr<State>& current) {
             if (!s->web) { closeBrowser(); fail(screenText(L"Could not create the screen sharing browser.",
                 L"Не удалось запустить браузер для трансляции.")); return S_OK; }
             EventRegistrationToken resourceToken{};
-            s->web->AddWebResourceRequestedFilter(L"https://mumble-share.localhost/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-            s->web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            ComPtr<ICoreWebView2_22> resourceFiltering;
+            const auto filter = SUCCEEDED(s->web.As(&resourceFiltering))
+                ? resourceFiltering->AddWebResourceRequestedFilterWithRequestSourceKinds(L"*",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)
+                : s->web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            const auto resourceGuard = s->web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                 [weak, generation](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
                     const auto active = weak.lock();
                     if (!active || !active->alive || active->browserGeneration != generation || !active->environment) return E_ABORT;
                     return serveResource(args, active->environment.Get());
                 }).Get(), &resourceToken);
+            if (FAILED(filter) || FAILED(resourceGuard)) {
+                closeBrowser();
+                fail(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
+                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
+                return S_OK;
+            }
             trace("Embedded DLL resources registered");
             ComPtr<ICoreWebView2Settings> settings;
             s->web->get_Settings(&settings);
             wchar_t debugFlag[2]{};
             const bool debugging = GetEnvironmentVariableW(L"MUMBLE_SCREENSHARE_DEVTOOLS", debugFlag, 2) == 1 && debugFlag[0] == L'1';
-            if (settings) { settings->put_AreDevToolsEnabled(debugging); settings->put_IsStatusBarEnabled(FALSE); settings->put_AreDefaultContextMenusEnabled(FALSE); }
+            if (settings) {
+                settings->put_AreDevToolsEnabled(debugging);
+                settings->put_IsStatusBarEnabled(FALSE);
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+                settings->put_AreHostObjectsAllowed(FALSE);
+            }
             EventRegistrationToken eventToken{};
             s->web->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
                 [weak, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
@@ -501,30 +540,49 @@ void createController(const std::shared_ptr<State>& current) {
                                         L"Не удалось загрузить панель трансляции. Перезапустите Mumble и убедитесь, что песочница или защитное ПО разрешает запуск дочерних процессов WebView2."));
                     return S_OK;
                 }).Get(), &eventToken);
-            s->web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+            const auto navigationGuard = s->web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                     LPWSTR uri = nullptr; args->get_Uri(&uri);
-                    trace("Navigation starting " + utf8(uri));
-                    const bool trusted = uri && wcscmp(uri, Page) == 0;
+                    const bool trusted = isEmbeddedDocument(uri);
                     CoTaskMemFree(uri);
-                    if (!trusted) args->put_Cancel(TRUE);
-                    return S_OK;
+                    return trusted ? S_OK : args->put_Cancel(TRUE);
                 }).Get(), &eventToken);
-            s->web->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT { args->put_Handled(TRUE); return S_OK; }).Get(), &eventToken);
-            s->web->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            const auto frameGuard = s->web->add_FrameNavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                    return args->put_Cancel(TRUE);
+                }).Get(), &eventToken);
+            const auto popupGuard = s->web->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                    return args->put_Handled(TRUE);
+                }).Get(), &eventToken);
+            const auto permissionGuard = s->web->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
                     COREWEBVIEW2_PERMISSION_KIND kind{}; args->get_PermissionKind(&kind);
-                    if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA)
-                        args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    return S_OK;
+                    LPWSTR uri = nullptr; args->get_Uri(&uri);
+                    const bool autoplay = kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY && isEmbeddedOrigin(uri);
+                    CoTaskMemFree(uri);
+                    return args->put_State(autoplay ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);
                 }).Get(), &eventToken);
-            s->web->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            HRESULT screenCaptureGuard = S_OK;
+            ComPtr<ICoreWebView2_27> captureView;
+            if (SUCCEEDED(s->web.As(&captureView))) {
+                // This gate leaves source selection and shared audio in the runtime's picker.
+                screenCaptureGuard = captureView->add_ScreenCaptureStarting(Callback<ICoreWebView2ScreenCaptureStartingEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args) -> HRESULT {
+                        ComPtr<ICoreWebView2FrameInfo> frame;
+                        LPWSTR source = nullptr;
+                        if (SUCCEEDED(args->get_OriginalSourceFrameInfo(&frame)) && frame) frame->get_Source(&source);
+                        const bool trusted = isEmbeddedDocument(source);
+                        CoTaskMemFree(source);
+                        return trusted ? S_OK : args->put_Cancel(TRUE);
+                    }).Get(), &eventToken);
+            }
+            const auto messageBridge = s->web->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [weak, generation](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                     const auto active = weak.lock();
                     if (!active || !active->alive || active->browserGeneration != generation) return S_OK;
                     LPWSTR source = nullptr; args->get_Source(&source);
-                    const bool trusted = source && wcscmp(source, Page) == 0;
+                    const bool trusted = isEmbeddedDocument(source);
                     CoTaskMemFree(source);
                     if (!trusted) return S_OK;
                     LPWSTR raw = nullptr;
@@ -536,6 +594,7 @@ void createController(const std::shared_ptr<State>& current) {
                         const auto message = json::parse(text);
                         if (!message.is_object() || !message.contains("type") || !message["type"].is_string()) return S_OK;
                         if (message["type"] == "ready") {
+                            if (active->ready) return S_OK;
                             trace("Web page ready; native bridge active");
                             active->ready = true;
                             active->browserDeadline = 0;
@@ -552,13 +611,15 @@ void createController(const std::shared_ptr<State>& current) {
                                     L"Панель трансляции перезапущена. Можно снова начать трансляцию или присоединиться к просмотру."))}});
                             }
                             dispatchPendingWatch();
+                            return S_OK;
                         }
+                        if (!active->ready) return S_OK;
                         if (message["type"] == "signal") sendPacket(message);
                         if (message["type"] == "relay") sendRelay(message);
                         if (message["type"] == "liveUsers") updateLiveUsers(message);
-                        if (message["type"] == "captureGeometry" && active->setScreenShareLive) {
+                        if (message["type"] == "captureGeometry" && active->connected && active->setScreenShareLive) {
                             const auto id = message.at("id").get<std::string>();
-                            if (id.size() == 24)
+                            if (id.size() == 24 && id.find_first_not_of("0123456789abcdef") == std::string::npos)
                                 post({{"type", "captureGeometry"}, {"id", id},
                                       {"geometry", captureWindowGeometry(message.at("label").get<std::string>())}});
                         }
@@ -574,6 +635,13 @@ void createController(const std::shared_ptr<State>& current) {
                     } catch (...) { /* Invalid page messages never cross the native boundary. */ }
                     return S_OK;
                 }).Get(), &eventToken);
+            if (FAILED(navigationGuard) || FAILED(frameGuard) || FAILED(popupGuard) || FAILED(permissionGuard) ||
+                FAILED(screenCaptureGuard) || FAILED(messageBridge)) {
+                closeBrowser();
+                fail(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
+                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
+                return S_OK;
+            }
             resizeBrowser();
             // The native Watch action is explicit user intent, but it does not
             // grant a WebView user gesture. Allow play only for the embedded origin.
@@ -636,9 +704,7 @@ void openBrowser() {
     const auto generation = state->browserGeneration;
     auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
     if (!state->locale.empty()) options->put_Language(wide(state->locale).c_str());
-    wchar_t browserArguments[32768]{};
-    const auto argumentLength = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", browserArguments, 32768);
-    if (argumentLength && argumentLength < 32768) options->put_AdditionalBrowserArguments(browserArguments);
+    // The WebView2 loader applies its standard process-local environment overrides, including the test runner's flags.
     const auto result = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([weak, generation](HRESULT error, ICoreWebView2Environment* environment) -> HRESULT {
             trace("Create environment callback " + std::to_string(error));
@@ -701,7 +767,13 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             if (state && state->connection == static_cast<mumble_connection_t>(wParam)) invalidateScope();
             return 0;
         case PacketMessage: {
-            std::unique_ptr<Packet> packet(reinterpret_cast<Packet*>(lParam)); --queuedPackets;
+            std::optional<Packet> packet;
+            {
+                std::lock_guard lock(packetQueueMutex);
+                if (packetQueue.empty()) return 0;
+                packet.emplace(std::move(packetQueue.front()));
+                packetQueue.pop_front();
+            }
             refresh(false, false);
             if (state && state->ready && state->connected && packet->connection == state->connection) {
                 if (packet->relay && state->serverRelay && packet->sender == state->user) {
@@ -774,17 +846,17 @@ MUMBLE_PLUGIN_EXPORT void MUMBLE_PLUGIN_CALLING_CONVENTION mumble_registerAPIFun
 MUMBLE_PLUGIN_EXPORT void MUMBLE_PLUGIN_CALLING_CONVENTION mumble_releaseResource(const void*) { /* Metadata uses static strings. */ }
 
 MUMBLE_PLUGIN_EXPORT void MUMBLE_PLUGIN_CALLING_CONVENTION mumble_shutdown() {
-    callbackWindow.store(nullptr);
+    {
+        std::lock_guard lock(packetQueueMutex);
+        callbackWindow.store(nullptr);
+        packetQueue.clear();
+    }
     if (!state) return;
     state->alive = false;
     KillTimer(state->window, 1);
     closeBrowser();
     state->environment.Reset();
     Shell_NotifyIconW(NIM_DELETE, &state->tray);
-    MSG pending{};
-    while (PeekMessageW(&pending, state->window, RefreshMessage, TrayMessage, PM_REMOVE)) {
-        if (pending.message == PacketMessage) { delete reinterpret_cast<Packet*>(pending.lParam); --queuedPackets; }
-    }
     DestroyWindow(state->window);
     UnregisterClassW(WindowClass, module);
     state.reset();
@@ -834,7 +906,7 @@ MUMBLE_PLUGIN_EXPORT mumble_error_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_init
         cls.lpszClassName = WindowClass; cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION); cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("Window class failed");
-        state->window = CreateWindowExW(0, WindowClass, L"Mumble · Screen share", WS_OVERLAPPEDWINDOW,
+        state->window = CreateWindowExW(0, WindowClass, screenText(L"Mumble · Screen share", L"Mumble · Трансляция"), WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, 1000, 800, nullptr, nullptr, module, nullptr);
         if (!state->window) throw std::runtime_error("Window creation failed");
         trace("Native window created");
@@ -898,13 +970,14 @@ MUMBLE_PLUGIN_EXPORT bool MUMBLE_PLUGIN_CALLING_CONVENTION mumble_onReceiveData(
     const bool relay = strcmp(id, RelayID) == 0;
     if (!relay && strcmp(id, DataID) != 0) return false;
     if (!data || !length || length > (relay ? RelayLimit : PacketLimit)) return true;
-    const auto window = callbackWindow.load();
-    if (!window) return true;
-    if (queuedPackets.fetch_add(1) >= 64) { --queuedPackets; return true; }
+    // The legacy protocol wraps messages in a printable ASCII JSON envelope.
+    if (!relay && !std::all_of(data, data + length, [](uint8_t byte) { return byte >= 0x20 && byte <= 0x7e; })) return true;
     try {
-        auto packet = std::make_unique<Packet>(Packet{ connection, sender, std::string(reinterpret_cast<const char*>(data), length), relay });
-        if (PostMessageW(window, PacketMessage, 0, reinterpret_cast<LPARAM>(packet.get()))) packet.release();
-        else --queuedPackets;
-    } catch (...) { --queuedPackets; }
+        std::lock_guard lock(packetQueueMutex);
+        const auto window = callbackWindow.load();
+        if (!window || packetQueue.size() >= PacketQueueLimit) return true;
+        packetQueue.push_back(Packet{ connection, sender, std::string(reinterpret_cast<const char*>(data), length), relay });
+        if (!PostMessageW(window, PacketMessage, 0, 0)) packetQueue.pop_back();
+    } catch (...) { /* Drop packets when the queue cannot accept them. */ }
     return true;
 }

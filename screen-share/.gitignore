@@ -3,3 +3,4 @@
 /build/
 /settings.json
 __pycache__/
+!/release/

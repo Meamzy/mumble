@@ -7,4 +7,4 @@ Select Russian in Mumble’s interface language settings and restart the client.
 - [Windows x64 releases](../releases/README.md)
 - [Build from source](BUILD.md)
 
-The Windows client uses the Microsoft Edge WebView2 Runtime. The included relay binds its media socket to loopback for local testing.
+The Windows client uses the Microsoft Edge WebView2 Runtime. The relay defaults to loopback. The release includes the configuration instructions for an administrator to enable a reachable media endpoint for remote testing.

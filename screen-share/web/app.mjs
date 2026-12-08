@@ -187,7 +187,10 @@ const russian = {
   "Screen sharing did not open. Click Share Screen in Mumble to retry.": "Не удалось открыть демонстрацию. Нажмите «Поделиться экраном» в Mumble ещё раз.",
   "The screen sharing plugin encountered an error. Close this window and reopen it from the tray.": "Ошибка модуля демонстрации экрана. Закройте окно и откройте его снова через значок в области уведомлений.",
   "The server could not prepare its media connection.": "Серверу не удалось подготовить соединение для трансляции.",
-  "The server refused this share. Check the channel, viewer count and media port.": "Сервер отклонил трансляцию. Проверьте канал, число зрителей и медиапорт."
+  "The server refused this share. Check the channel, viewer count and media port.": "Сервер отклонил трансляцию. Проверьте канал, число зрителей и медиапорт.",
+  "Screen sharing is disabled or its server media endpoint is invalid.": "Трансляции отключены или медиаадрес сервера настроен неправильно.",
+  "You need permission to speak in this channel to share your screen.": "Чтобы поделиться экраном, нужно право говорить в этом канале.",
+  "Enable window audio in the capture picker.": "Включите звук выбранного окна в диалоге захвата."
 };
 
 const $ = id => document.getElementById(id);
@@ -256,6 +259,9 @@ function status(text) {
 function watchStatus(text, media = null) {
   watchMessage = text;
   watchMedia = media;
+  const reconnect = $('reconnect-status');
+  const notice = text === 'Reconnecting…' || text === 'Reconnecting to the server relay…' ? t(text) : '';
+  if (reconnect.textContent !== notice) reconnect.textContent = notice;
   const parts = [t(text)];
   if (media?.width && media.height) parts.push(`${media.width} × ${media.height}`);
   if (media && media.fps !== null) parts.push(t('{fps} fps', { fps: media.fps }));
@@ -264,6 +270,7 @@ function watchStatus(text, media = null) {
 const report = e => status(e.message || String(e));
 const post = message => bridge?.postMessage(message);
 const signaler = new Signaler({
+  acceptMessages: () => !context.serverRelay,
   transmit: (recipient, packet) => post({ type: 'signal', epoch: context.epoch, recipient, packet }),
   message: handleSignal,
   presence: (id, session, sourceState) => {
@@ -376,6 +383,9 @@ function render() {
   $('capture-source').disabled = !!stream || capturePending;
   $('sound').disabled = !!stream || capturePending;
   $('audio-note').hidden = !$('sound').checked || !!stream || capturePending;
+  $('audio-note').textContent = t($('capture-source').value === 'window'
+    ? 'Enable window audio in the capture picker.'
+    : 'Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.');
   $('preview-section').hidden = !stream;
   const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
   $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
@@ -590,8 +600,9 @@ async function startShare() {
     const captured = await navigator.mediaDevices.getDisplayMedia({
       video: { displaySurface, frameRate: { ideal: 30, max: 30 } },
       audio: requestAudio,
-      systemAudio: requestAudio ? 'include' : 'exclude',
-      windowAudio: requestAudio ? 'window' : 'exclude', selfBrowserSurface: 'exclude'
+      systemAudio: requestAudio && displaySurface === 'monitor' ? 'include' : 'exclude',
+      windowAudio: requestAudio && displaySurface === 'window' ? 'window' : 'exclude',
+      selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude'
     });
     if (attempt.signal.aborted) { captured.getTracks().forEach(t => t.stop()); return; }
     captureSource = captured;
@@ -831,11 +842,12 @@ function updateContext(next) {
 
 bridge?.addEventListener('message', event => {
   const message = event.data;
+  if (!message || typeof message !== 'object') return;
   if (message.type === 'captureGeometry') geometryRequests.get(message.id)?.(message.geometry);
   if (message.type === 'context') updateContext(message);
   if (message.type === 'packet' && message.epoch === context.epoch && context.peers.some(p => p.id === message.sender))
     void signaler.receive(message.sender, message.packet).catch(report);
-  if (message.type === 'error') status(message.message);
+  if (message.type === 'error' && typeof message.message === 'string') status(message.message);
   if (message.type === 'fullscreen') {
     player.setHostFullscreen(message.enabled === true);
     updateVoiceOverlay();
@@ -854,17 +866,20 @@ bridge?.addEventListener('message', event => {
     const body = message.body;
     const request = relayRequests.get(body?.id);
     if (request && body.type === 'answer' && typeof body.sdp === 'string') request.resolve({ type: 'answer', sdp: body.sdp });
-    if (request && body.type === 'error') request.reject(new Error(body.error));
+    if (request && body.type === 'error' && typeof body.error === 'string') request.reject(new Error(body.error));
   }
 });
 $('share').addEventListener('click', () => void startShare());
 $('stop').addEventListener('click', () => { stopLocal(); status('Screen sharing stopped.'); });
 $('unwatch').addEventListener('click', () => { unwatch(); status(stream ? 'Sharing your screen.' : 'Ready.'); });
 $('sound').addEventListener('change', render);
+$('capture-source').addEventListener('change', render);
 function renderFill() {
   const fill = $('watch-section').classList.contains('fill-video');
   $('fill').setAttribute('aria-pressed', String(fill));
-  $('fill').textContent = t(fill ? 'Fit video' : 'Fill video');
+  const label = t(fill ? 'Fit video' : 'Fill video');
+  $('fill').querySelector('span').textContent = label;
+  $('fill').setAttribute('aria-label', label);
   $('fill').title = t(fill ? 'Show the entire source image' : 'Fill the display by cropping the video edges');
 }
 $('fill').addEventListener('click', () => {

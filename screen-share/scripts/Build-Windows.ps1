@@ -85,10 +85,15 @@ foreach ($component in @('client', 'server')) {
         $target = 'mumble-server'
         $options = @('-Dclient=OFF', '-Dserver=ON')
     }
-    & $cmakeExe @common -B $directory @options
-    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed for $component." }
-    if ($ConfigureOnly) { continue }
-    & $cmakeExe --build $directory --config Release --target $target --parallel $Parallel
-    if ($LASTEXITCODE -ne 0) { throw "CMake build failed for $target." }
+    # Windows PowerShell can turn redirected native warnings into error records.
+    # Let CMake's exit status decide whether the build succeeded.
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $cmakeExe @common -B $directory @options
+        if ($LASTEXITCODE -ne 0) { throw "CMake configure failed for $component." }
+        if ($ConfigureOnly) { continue }
+        & $cmakeExe --build $directory --config Release --target $target --parallel $Parallel
+        if ($LASTEXITCODE -ne 0) { throw "CMake build failed for $target." }
+    } finally { $ErrorActionPreference = 'Stop' }
     Write-Output (Get-Item -LiteralPath (Join-Path $directory "Release\$target.exe")).FullName
 }

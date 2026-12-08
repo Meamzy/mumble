@@ -25,6 +25,27 @@ constexpr std::size_t MaxViewers = 8;
 constexpr auto MinKeyframeInterval = std::chrono::milliseconds(250);
 using Clock = std::chrono::steady_clock;
 
+struct MediaEndpoint {
+    uint16_t port;
+    std::string bindAddress = "127.0.0.1";
+    std::string advertiseAddress = "127.0.0.1";
+
+    std::string answerSdp(rtc::Description answer) const {
+        auto candidates = answer.extractCandidates();
+        for (auto &candidate : candidates) {
+            if (candidate.type() != rtc::Candidate::Type::Host ||
+                candidate.transportType() != rtc::Candidate::TransportType::Udp ||
+                !candidate.resolve(rtc::Candidate::ResolveMode::Simple) ||
+                candidate.address() != bindAddress || candidate.port() != port) continue;
+            candidate.changeAddress(advertiseAddress, port);
+            answer.addCandidate(std::move(candidate));
+            answer.endCandidates();
+            return std::string(answer);
+        }
+        throw std::runtime_error("The configured media address or UDP port is unavailable.");
+    }
+};
+
 struct MediaTrack {
     std::shared_ptr<rtc::Track> track;
     int payload = -1;
@@ -35,6 +56,9 @@ struct Member {
     MediaTrack video, audio;
     std::atomic<bool> active{true};
     std::optional<Clock::time_point> waitingSince{Clock::now()};
+    MediaEndpoint endpoint;
+
+    explicit Member(MediaEndpoint endpoint) : endpoint(std::move(endpoint)) {}
 
     // Sampled on the server thread. Leave room for a transient ICE disconnect.
     bool expired(Clock::time_point now) {
@@ -49,7 +73,7 @@ struct Member {
 
 struct Broadcast {
     unsigned publisher;
-    int channel;
+    unsigned channel;
     std::shared_ptr<Member> source;
     std::map<unsigned, std::shared_ptr<Member>> viewers;
     using Destinations = std::vector<std::shared_ptr<Member>>;
@@ -57,7 +81,7 @@ struct Broadcast {
     std::mutex keyframeMutex;
     std::optional<Clock::time_point> lastKeyframeRequest;
 
-    Broadcast(unsigned user, int room, std::shared_ptr<Member> sender)
+    Broadcast(unsigned user, unsigned room, std::shared_ptr<Member> sender)
         : publisher(user), channel(room), source(std::move(sender)) {}
 
     // Only the server thread changes membership. Media callbacks read a snapshot.
@@ -107,7 +131,9 @@ struct Broadcast {
     }
 
     void forward(rtc::binary packet, MediaTrack Member::*kind, rtc::SSRC ssrc) {
-        if (!source->active || packet.size() < sizeof(rtc::RtpHeader)) return;
+        // Bound the per-viewer retransmission cache in bytes as well as packets.
+        // The WebRTC transports normally keep their media packets below the path MTU.
+        if (!source->active || packet.size() < sizeof(rtc::RtpHeader) || packet.size() > 4096) return;
         auto *received = reinterpret_cast<rtc::RtpHeader *>(packet.data());
         if (received->payloadType() != (source.get()->*kind).payload) return;
         const auto current = std::atomic_load(&destinations);
@@ -271,10 +297,11 @@ private:
     std::atomic<rtc::SSRC> publisherSsrc{0};
 };
 
-inline int codecPayload(const rtc::Description::Media &media, const std::string &codec) {
+inline int codecPayload(const rtc::Description::Media &media, const std::string &codec, int clockRate) {
     for (const int payload : media.payloadTypes()) {
         const auto *map = media.rtpMap(payload);
-        if (map && map->format == codec && payload >= 0 && payload <= 127) return payload;
+        if (map && map->format == codec && map->clockRate == clockRate && payload >= 0 && payload <= 127 &&
+            (payload < 64 || payload > 95)) return payload; // RTP/RTCP multiplexing (RFC 5761).
     }
     throw std::runtime_error("Unsupported media codec.");
 }
@@ -283,8 +310,8 @@ inline int codecPayload(const rtc::Description::Media &media, const std::string 
 // and RTCP feedback run on the WebRTC worker threads.
 class Relay {
 public:
-    std::shared_ptr<Member> offer(unsigned user, int channel, unsigned publisher,
-                                  bool publish, const std::string &sdp, uint16_t port) {
+    std::shared_ptr<Member> offer(unsigned user, unsigned channel, unsigned publisher,
+                                  bool publish, const std::string &sdp, const MediaEndpoint &endpoint) {
         prune();
         if (!publish && (!stream || publisher == user || stream->publisher != publisher || stream->channel != channel)) {
             throw std::runtime_error("The publisher is not sharing in your channel.");
@@ -295,37 +322,68 @@ public:
         if (!publish && stream->viewers.size() >= MaxViewers && !stream->viewers.count(user)) {
             throw std::runtime_error("This share has reached its viewer limit.");
         }
-        const rtc::Description remote(sdp, rtc::Description::Type::Offer);
+        if (sdp.empty() || sdp.size() > MaxSignal) throw std::runtime_error("Unexpected offer size.");
+        for (std::size_t i = 0; i < sdp.size(); ++i) {
+            const auto c = static_cast<unsigned char>(sdp[i]);
+            if (c == '\r' && i + 1 < sdp.size() && sdp[i + 1] == '\n') continue;
+            if (c < 32 && c != '\n' && c != '\t') throw std::runtime_error("Invalid SDP character.");
+        }
+        rtc::Description remote(sdp, rtc::Description::Type::Offer);
+        // The browser initiates ICE checks toward the configured relay. Its observed
+        // return address is learned by ICE; user-supplied probe destinations and DNS
+        // names are never supplied to a transport.
+        remote.extractCandidates();
+        const auto fingerprint = remote.fingerprint();
+        using Algorithm = rtc::CertificateFingerprint::Algorithm;
+        if (!fingerprint || (fingerprint->algorithm != Algorithm::Sha256 &&
+            fingerprint->algorithm != Algorithm::Sha384 && fingerprint->algorithm != Algorithm::Sha512))
+            throw std::runtime_error("A SHA-256 or stronger DTLS fingerprint is required.");
+        const auto ufrag = remote.iceUfrag(), password = remote.icePwd();
+        if (!ufrag || ufrag->size() < 4 || ufrag->size() > 256 ||
+            !password || password->size() < 22 || password->size() > 256)
+            throw std::runtime_error("Unexpected ICE credentials.");
         if (remote.mediaCount() < 1 || remote.mediaCount() > 2) throw std::runtime_error("Unexpected media track count.");
         const rtc::Description::Media *video = nullptr, *audio = nullptr;
+        const rtc::Description &tracks = remote;
         for (int i = 0; i < remote.mediaCount(); ++i) {
-            const auto item = remote.media(i);
+            const auto item = tracks.media(i);
             const auto *media = std::get_if<const rtc::Description::Media *>(&item);
-            if (!media) throw std::runtime_error("Unexpected media offer.");
+            if (!media || (*media)->protocol() != "UDP/TLS/RTP/SAVPF" || (*media)->mid().empty())
+                throw std::runtime_error("Unexpected media offer.");
             if ((*media)->type() == "video" && !video) video = *media;
             else if ((*media)->type() == "audio" && !audio) audio = *media;
             else throw std::runtime_error("Unexpected media offer.");
         }
         if (!video) throw std::runtime_error("Video is required.");
+        if (audio && audio->mid() == video->mid()) throw std::runtime_error("Duplicate media identifier.");
+        using Direction = rtc::Description::Direction;
+        const auto requested = publish ? Direction::SendOnly : Direction::RecvOnly;
+        auto accepts = [requested](const rtc::Description::Media &media) {
+            return !media.isRemoved() && (media.direction() == requested || media.direction() == Direction::SendRecv ||
+                                         media.direction() == Direction::Unknown);
+        };
+        if (!accepts(*video)) throw std::runtime_error("Incompatible video direction.");
+        const auto videoPayload = codecPayload(*video, "VP8", 90000);
+        const auto audioPayload = audio ? codecPayload(*audio, "opus", 48000) : -1;
         rtc::Configuration configuration;
-        configuration.bindAddress = "127.0.0.1";
+        configuration.bindAddress = endpoint.bindAddress;
         configuration.enableIceUdpMux = true;
-        configuration.portRangeBegin = port;
-        configuration.portRangeEnd = port;
+        configuration.portRangeBegin = endpoint.port;
+        configuration.portRangeEnd = endpoint.port;
         configuration.disableAutoNegotiation = true;
-        auto member = std::make_shared<Member>();
+        auto member = std::make_shared<Member>(endpoint);
         member->connection = std::make_shared<rtc::PeerConnection>(configuration);
         const auto direction = publish ? rtc::Description::Direction::RecvOnly : rtc::Description::Direction::SendOnly;
         rtc::Description::Video videoAnswer(video->mid(), direction);
-        member->video.payload = codecPayload(*video, "VP8");
+        member->video.payload = videoPayload;
         videoAnswer.addVP8Codec(member->video.payload);
         if (!publish) videoAnswer.addSSRC(VideoSsrc, "mumble", "screen-share", "screen");
         member->video.track = member->connection->addTrack(videoAnswer);
         if (audio) {
-            const bool available = publish || stream->source->audio.track != nullptr;
+            const bool available = accepts(*audio) && (publish || stream->source->audio.payload >= 0);
             rtc::Description::Audio audioAnswer(audio->mid(), available ? direction : rtc::Description::Direction::Inactive);
-            member->audio.payload = codecPayload(*audio, "opus");
-            audioAnswer.addOpusCodec(member->audio.payload, "minptime=10;stereo=1;sprop-stereo=1");
+            member->audio.payload = available ? audioPayload : -1;
+            audioAnswer.addOpusCodec(audioPayload, "minptime=10;stereo=1;sprop-stereo=1");
             if (!publish && available) audioAnswer.addSSRC(AudioSsrc, "mumble", "screen-share", "audio");
             member->audio.track = member->connection->addTrack(audioAnswer);
         }
@@ -333,7 +391,7 @@ public:
         if (publish) {
             broadcast = std::make_shared<Broadcast>(user, channel, member);
             receive(member->video, broadcast, &Member::video, VideoSsrc);
-            if (member->audio.track) receive(member->audio, broadcast, &Member::audio, AudioSsrc);
+            if (member->audio.payload >= 0) receive(member->audio, broadcast, &Member::audio, AudioSsrc);
         } else {
             auto keyframe = [target = std::weak_ptr<Broadcast>(broadcast)](std::chrono::milliseconds interval) {
                 if (auto active = target.lock()) active->requestKeyframe(interval);
@@ -387,6 +445,8 @@ public:
             if (current->second->expired(now)) leave(current->first);
         }
     }
+
+    const Broadcast *broadcast() const { return stream.get(); }
 
     ~Relay() { if (stream) leave(stream->publisher); }
 

@@ -16,18 +16,33 @@ function captureBounds(geometry, rect) {
   if (!geometry) return undefined;
   const candidates = [geometry.visible, geometry.outer,
     Array.isArray(geometry.client) ? [...geometry.client, 0, 0, 0, 0] : null];
-  const matches = [];
+  let region;
   for (const candidate of candidates) {
     if (!Array.isArray(candidate) || candidate.length !== 6 || !candidate.every(Number.isFinite)) continue;
     const [width, height, left, top, right, bottom] = candidate;
     if (width <= 0 || height <= 0 || Math.min(left, top, right, bottom) < 0 ||
         left + right >= width || top + bottom >= height) continue;
     const absoluteError = Math.abs(rect.width - width) + Math.abs(rect.height - height);
-    if (absoluteError <= RECT_TOLERANCE) matches.push({ candidate, score: absoluteError });
+    if (absoluteError > RECT_TOLERANCE) continue;
+    const client = clientRect(candidate, rect);
+    if (!client) return undefined;
+    if (!region || region === rect) { region = client; continue; }
+    if (client === rect) continue;
+    // Both Windows frame measurements can match after rounding. Keep only the
+    // client pixels common to the plausible measurements.
+    const x = Math.max(region.x, client.x);
+    const y = Math.max(region.y, client.y);
+    const endX = Math.min(region.x + region.width, client.x + client.width);
+    const endY = Math.min(region.y + region.height, client.y + client.height);
+    if (endX <= x || endY <= y) return undefined;
+    region = { x, y, width: endX - x, height: endY - y };
   }
-  matches.sort((a, b) => a.score - b.score);
-  const candidate = matches[0]?.candidate ?? paddedWindowBounds(geometry, rect);
-  if (!candidate) return undefined;
+  if (region) return region;
+  const candidate = paddedWindowBounds(geometry, rect);
+  return candidate ? clientRect(candidate, rect) : undefined;
+}
+
+function clientRect(candidate, rect) {
   const [width, height, left, top, right, bottom] = candidate;
   if (!left && !top && !right && !bottom) return rect;
   // Align inwards for subsampled video without exposing pixels outside the client area.
@@ -75,10 +90,14 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
     ? 'Could not identify the window’s client area. Choose the window again, or use fullscreen game or display mode.'
     : 'No video frames arrived. Keep the source visible and choose the display again.';
   if (isWindow && typeof getWindowGeometry !== 'function') throw new Error(chooseAgain);
+  const windowLabel = isWindow ? sourceTrack.label : '';
   let closed = false;
   let geometry = null;
   let geometryPending;
   let geometryPoll;
+  let geometryRevision = 0;
+  let windowIdentity;
+  let sourceChanged = false;
   let lastGeometryRequest = -Infinity;
   let windowState = '';
   let muted = sourceTrack.muted;
@@ -106,19 +125,25 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
   }
   function updateWindowGeometry(result) {
     if (closed) return;
-    geometry = result?.state ? null : result;
-    windowState = result?.state === 'minimized' ? 'minimized' : geometry ? '' : 'unavailable';
+    const identity = typeof result?.identity === 'string' ? result.identity : '';
+    if (sourceTrack.label !== windowLabel || (identity && windowIdentity && identity !== windowIdentity)) sourceChanged = true;
+    if (identity && !windowIdentity) windowIdentity = identity;
+    const sameWindow = !sourceChanged && !!identity;
+    geometry = sameWindow && !result.state ? result : null;
+    windowState = sameWindow && result.state === 'minimized' ? 'minimized' : geometry ? '' : 'unavailable';
     checkSourceState();
   }
   const refreshGeometry = () => {
     if (!isWindow || closed || geometryPending || performance.now() - lastGeometryRequest < 250) return;
     lastGeometryRequest = performance.now();
-    const label = sourceTrack.label;
+    const revision = geometryRevision;
     let deadline;
     geometryPending = Promise.race([
-      Promise.resolve().then(() => getWindowGeometry(label)),
+      Promise.resolve().then(() => getWindowGeometry(windowLabel)),
       new Promise(resolve => { deadline = setTimeout(() => resolve(null), 650); })
-    ]).then(updateWindowGeometry, () => updateWindowGeometry(null)).finally(() => {
+    ]).catch(() => null).then(result => {
+      if (geometryRevision === revision) updateWindowGeometry(result);
+    }).finally(() => {
       clearTimeout(deadline);
       geometryPending = undefined;
     });
@@ -188,6 +213,11 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
           if (visible.width <= 2 || visible.height <= 2) { refreshGeometry(); continue; }
           const resized = !lastVisible || visible.x !== lastVisible.x || visible.y !== lastVisible.y ||
             visible.width !== lastVisible.width || visible.height !== lastVisible.height;
+          if (isWindow && resized && lastVisible) {
+            // A response for the old frame dimensions cannot verify the new crop.
+            geometry = null;
+            ++geometryRevision;
+          }
           if (resized) refreshGeometry();
           if (resized || geometry !== lastGeometry) {
             lastVisible = visible;

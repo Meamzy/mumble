@@ -14,7 +14,9 @@ export function rtcSummary(pc) {
 }
 export async function createDescription(pc, offer, { timeoutMs = 20000, progress = () => {}, signal } = {}) {
   signal?.throwIfAborted();
-  await pc.setLocalDescription(offer ? await pc.createOffer() : await pc.createAnswer());
+  const description = offer ? await pc.createOffer() : await pc.createAnswer();
+  signal?.throwIfAborted();
+  await pc.setLocalDescription(description);
   signal?.throwIfAborted();
   if (pc.iceGatheringState !== 'complete') await new Promise((resolve, reject) => {
     const cleanup = () => {
@@ -44,6 +46,7 @@ export async function createDescription(pc, offer, { timeoutMs = 20000, progress
 // A transient ICE disconnect can recover with the existing SDP and tracks.
 // Bound both initial connection setup and the grace period after an interruption.
 export function monitorRelay(pc, signal, { connected, interrupted, failed }, { setupMs = 30000, recoveryMs = 15000 } = {}) {
+  if (signal.aborted) return;
   let deadline = setTimeout(failed, setupMs);
   signal.addEventListener('abort', () => clearTimeout(deadline), { once: true });
   pc.addEventListener('connectionstatechange', () => {
@@ -58,6 +61,7 @@ export function monitorRelay(pc, signal, { connected, interrupted, failed }, { s
         interrupted();
         break;
       case 'failed':
+      case 'closed':
         clearTimeout(deadline);
         failed();
         break;

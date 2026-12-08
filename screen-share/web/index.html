@@ -63,6 +63,7 @@
           </div>
           <span id="video-help" hidden>Double-click for full screen. Right-click or press Shift+F10 for stream volume.</span>
           <ul id="voice-overlay" aria-label="Mumble channel roster" tabindex="0"></ul>
+          <span id="reconnect-status" role="status" aria-atomic="true"></span>
           <div id="volume-menu" role="group" aria-labelledby="volume-label" tabindex="-1" hidden>
             <label id="volume-label" for="menu-volume">Stream volume</label>
             <span id="volume-value" aria-hidden="true">80%</span>
@@ -83,7 +84,9 @@
             <input id="volume" type="range" min="0" max="100" value="80" aria-label="Stream volume" disabled>
             <span id="remote-audio">No audio</span>
             <meter id="audio-level" min="0" max="1" value="0" aria-label="Received audio level" hidden></meter>
-            <button id="fill" aria-pressed="false" title="Fill the display by cropping the video edges">Fill video</button>
+            <button id="fill" aria-pressed="false" aria-label="Fill video" title="Fill the display by cropping the video edges">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="4" width="16" height="12" rx="1"/><path class="expand" d="M8 10H4m2-2-2 2 2 2m6-2h4m-2-2 2 2-2 2"/><path class="collapse" d="M4 10h4m-2-2 2 2-2 2m10-2h-4m2-2-2 2 2 2"/></svg><span>Fill video</span>
+            </button>
             <button id="fullscreen" aria-label="Full screen" title="Full screen" disabled>
               <svg viewBox="0 0 20 20" aria-hidden="true"><path class="expand" d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/><path class="collapse" d="M3 7h4V3m6 0v4h4M7 17v-4H3m14 0h-4v4"/></svg>
             </button>

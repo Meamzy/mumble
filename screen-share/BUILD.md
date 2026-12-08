@@ -41,3 +41,11 @@ The build command uses the inputs above offline. For an existing verified SDK, p
 ```
 
 The default output root is `out\screen-share-x64`. The client files `mumble.exe`, `renamenoise.dll`, and `speexdsp.dll` are in `client\Release`. The server executable is in `server\Release\mumble-server.exe`. To select an existing tool installation or another build directory, pass `-CMake`, `-Python`, `-VisualStudioInstance`, `-WindowsSdkRoot`, or `-BuildRoot`.
+
+## Package
+
+The packaging command writes the Windows ZIP and its SHA-256 checksum under `releases`.
+
+```powershell
+python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel
+```

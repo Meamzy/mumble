@@ -37,6 +37,17 @@ test('cancelling while gathering releases negotiation even if close dispatches n
   await assert.rejects(pending, { name: 'AbortError' });
 });
 
+test('cancelling while creating an offer does not begin gathering', async () => {
+  const peer = new GatheringPeer();
+  const controller = new AbortController();
+  peer.createOffer = async () => {
+    controller.abort();
+    return { type: 'offer', sdp: 'v=0' };
+  };
+  await assert.rejects(createDescription(peer, true, { signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(peer.localDescription, undefined);
+});
+
 test('relay setup and interruptions have deadlines and a recovered connection cancels its deadline', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const peer = new GatheringPeer();

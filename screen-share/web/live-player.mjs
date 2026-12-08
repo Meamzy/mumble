@@ -47,6 +47,10 @@ export class LivePlayer {
     fullscreen.addEventListener('click', () => void this.toggleFullscreen());
     video.addEventListener('dblclick', () => void this.toggleFullscreen());
     for (const event of ['loadedmetadata', 'emptied', 'resize']) video.addEventListener(event, () => this.sync());
+    video.addEventListener('emptied', () => {
+      if (!video.srcObject || video.srcObject !== this.frameStream) this.discardHeldFrame();
+    });
+    window.addEventListener('pagehide', () => this.discardHeldFrame());
     if (!video.requestVideoFrameCallback) {
       video.addEventListener('loadeddata', () => { this.framePresented = this.frameStream === video.srcObject; });
     }
@@ -133,6 +137,10 @@ export class LivePlayer {
       });
     }
   }
+  discardHeldFrame() {
+    this.heldFrame.hidden = true;
+    if (this.heldFrame.width || this.heldFrame.height) this.heldFrame.width = this.heldFrame.height = 0;
+  }
   setSourceSuspended(reason) {
     if (reason !== 'minimized' && reason !== 'unavailable') reason = '';
     if (reason === this.sourceSuspended) return;
@@ -140,22 +148,21 @@ export class LivePlayer {
     const canvas = this.heldFrame;
     if (reason && !this.sourceSuspended && this.framePresented && this.frameStream === video.srcObject &&
         video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
-      // Copy once at the transition. Live playback and the audio track stay attached.
+      // Draw once at the transition and store only the softened thumbnail.
       const scale = Math.min(1, 480 / Math.max(video.videoWidth, video.videoHeight));
       canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
       canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       try {
         const context = canvas.getContext('2d', { alpha: false });
-        if (context) {
+        if (context && 'filter' in context) {
+          context.filter = 'blur(5px)';
           context.drawImage(video, 0, 0, canvas.width, canvas.height);
           canvas.hidden = false;
         }
       } catch { /* The decoder can lose its current frame during a source change. */ }
+      if (canvas.hidden) this.discardHeldFrame();
     }
-    if (!reason) {
-      canvas.hidden = true;
-      canvas.width = canvas.height = 0;
-    }
+    if (!reason) this.discardHeldFrame();
     this.heldPicture.hidden = !reason;
     this.sourceSuspended = reason;
     this.syncSourceStatus();

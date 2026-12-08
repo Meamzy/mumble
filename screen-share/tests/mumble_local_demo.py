@@ -577,6 +577,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 };
                 const original = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
                 navigator.mediaDevices.getDisplayMedia = async options => {
+                    window.__demoCaptureOptions = { systemAudio: options.systemAudio, windowAudio: options.windowAudio };
                     const audio = new AudioContext();
                     const display = await original({ ...options, audio: false });
                     window.__demoSurface = display.getVideoTracks()[0].getSettings().displaySurface;
@@ -671,6 +672,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             watch_seconds = time.monotonic() - watch_start
             print(f'PREVIEW VISIBLE after {preview_seconds:.2f}s; FIRST WATCH FRAME after {watch_seconds:.2f}s', flush=True)
             assert pages[0].evaluate("window.__demoSurface === 'window'")
+            assert pages[0].evaluate("window.__demoCaptureOptions.systemAudio === 'exclude' && window.__demoCaptureOptions.windowAudio === 'window'")
             assert USER32.GetWindowLongW(source_window, -16) & 0x00C40000, 'Initial fixture should have a window frame'
             framed_pixels = check_capture_edges(pages[1], source_window)
             assert framed_pixels['width'] >= 1920 and framed_pixels['height'] >= 1080, framed_pixels

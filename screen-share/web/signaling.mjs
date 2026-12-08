@@ -42,8 +42,9 @@ export async function encode(message, id = token()) {
 }
 
 export class Signaler {
-  constructor({ transmit, message, presence = () => {}, error = () => {}, now = () => Date.now(), interval = 1250 }) {
-    Object.assign(this, { transmit, message, presence, error, now, interval });
+  constructor({ transmit, message, presence = () => {}, acceptMessages = () => true,
+                error = () => {}, now = () => Date.now(), interval = 1250 }) {
+    Object.assign(this, { transmit, message, presence, acceptMessages, error, now, interval });
     this.queue = [];
     this.pending = new Map();
     this.assemblies = new Map();
@@ -92,7 +93,7 @@ export class Signaler {
       }
       return;
     }
-    if (!isToken(p.id)) return;
+    if (!this.acceptMessages() || !isToken(p.id)) return;
     if (p.t === 'a') {
       const sent = this.pending.get(p.id);
       if (sent?.peer !== peer) return;
@@ -105,9 +106,10 @@ export class Signaler {
         !Number.isInteger(p.i) || p.i < 0 || p.i >= p.n || typeof p.b !== 'string' ||
         p.b.length < 1 || p.b.length > CHUNK || !/^[A-Za-z0-9+/=]+$/.test(p.b)) return;
     const key = `${peer}:${p.id}`;
+    const acknowledgement = JSON.stringify({ v: 1, t: 'a', id: p.id });
     const ack = () => {
-      if (!this.queue.some(x => x.raw === JSON.stringify({ v: 1, t: 'a', id: p.id }) && x.peer === peer))
-        this.enqueue(peer, JSON.stringify({ v: 1, t: 'a', id: p.id }), null, false, true);
+      if (this.queue.length < 256 && !this.queue.some(x => x.peer === peer && x.raw === acknowledgement))
+        this.enqueue(peer, acknowledgement, null, false, true);
     };
     if (this.seen.has(key)) { ack(); return; }
     let entry = this.assemblies.get(key);

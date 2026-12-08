@@ -95,9 +95,11 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .viewer-stage { position: relative; display: flex; flex-direction: column; }
 .viewer-picture { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 #held-picture { position: absolute; inset: 0; overflow: hidden; background: #17191b; pointer-events: none; }
-#held-frame { display: block; width: 100%; height: 100%; object-fit: contain; filter: blur(7px) brightness(.5); }
+#held-frame { display: block; width: 100%; height: 100%; object-fit: contain; filter: blur(2px) brightness(.5); }
 #source-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-#source-status:not(:empty) { width: max-content; max-width: calc(100% - 24px); padding: 5px 9px; border: 1px solid var(--border); border-radius: 2px; color: var(--title); background: var(--window); text-align: center; }
+#source-status:not(:empty), .fullscreen #reconnect-status:not(:empty) { width: max-content; max-width: calc(100% - 24px); padding: 5px 9px; border: 1px solid var(--border); border-radius: 2px; color: var(--title); background: var(--window); text-align: center; }
+#reconnect-status { display: none; }
+.fullscreen #reconnect-status:not(:empty) { display: block; position: absolute; z-index: 2; bottom: 52px; left: 50%; transform: translateX(-50%); pointer-events: none; }
 .live-controls { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 6px; background: var(--window); border-top: 1px solid var(--border); }
 .watch-session-control, .voice-controls { display: flex; padding-right: 6px; border-right: 1px solid var(--border); }
 .voice-controls { gap: 3px; }
@@ -122,6 +124,7 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .fullscreen.controls-idle:not(:has(:focus-visible:is(button, input), #volume-menu:not([hidden]))) .live-controls { opacity: 0; pointer-events: none; }
 .fullscreen.controls-idle #remote { cursor: none; }
 .fullscreen #remote:focus { outline: none; }
+.fullscreen:not(.controls-idle) #remote:focus-visible { outline: 2px solid var(--selection); outline-offset: -2px; }
 #voice-overlay { display: none; }
 .fullscreen #voice-overlay:not(:empty) { display: grid; position: absolute; z-index: 2; top: 14px; left: 14px; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; padding: 0; max-width: min(240px, 52vw); max-height: 42vh; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; list-style: none; }
 .fullscreen #voice-overlay:has(li:nth-child(9)) { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(320px, 52vw); max-width: none; }
@@ -151,15 +154,19 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; }
 #status { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 #details { margin-left: auto; min-height: 22px; padding: 1px 6px; font-size: 11px; flex: none; }
 dialog { width: min(600px, calc(100vw - 24px)); padding: 14px; color: var(--text); background: var(--window); border: 1px solid var(--border); }
+dialog[open] { display: flex; flex-direction: column; max-height: calc(100vh - 12px); overflow: auto; }
 dialog::backdrop { background: #0008; }
-dialog p { font-size: 12px; }
-#connection-report { width: 100%; height: 260px; resize: vertical; font: 12px/1.5 Consolas, monospace; color: var(--text); background: var(--base); border: 1px solid var(--border); padding: 7px; }
-.dialog-buttons { display: flex; justify-content: flex-end; gap: 7px; margin-top: 9px; }
+dialog p { margin: 7px 0; font-size: 12px; }
+#connection-report { width: 100%; min-height: 3em; height: clamp(60px, 36vh, 260px); resize: vertical; font: 12px/1.5 Consolas, monospace; color: var(--text); background: var(--base); border: 1px solid var(--border); padding: 7px; }
+.dialog-buttons { display: flex; flex: none; justify-content: flex-end; gap: 7px; margin-top: 9px; }
 [hidden] { display: none !important; }
 .native-pane main { display: flex; padding: 0; }
 .native-pane .channel-pane, .native-pane .connection-status, .native-pane .theme-select { display: none; }
 .native-pane .workspace { flex: 1; }
-@container (max-width: 630px) {
+@container (max-width: 980px) {
+  .live-controls:lang(ru) button span { display: none; }
+}
+@container (max-width: 750px) {
   .live-controls button span { display: none; }
 }
 @container (max-width: 390px) {
@@ -167,6 +174,9 @@ dialog p { font-size: 12px; }
   .live-controls #audio-level { display: none; }
   #remote-audio { white-space: nowrap; }
   #remote-audio:lang(ru) { white-space: normal; max-width: 7em; line-height: 1.15; }
+}
+@container (max-width: 430px) {
+  .fullscreen .live-controls #remote-audio { display: none; }
 }
 @container (max-width: 275px) {
   .live-controls #remote-audio { display: none; }

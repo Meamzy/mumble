@@ -58,10 +58,10 @@ private:
     }
 };
 
-ScreenShareHost *screenShareHost = nullptr;
-UserModel *screenShareModel = nullptr;
+QPointer<ScreenShareHost> screenShareHost;
+QPointer<UserModel> screenShareModel;
 QSet<unsigned> screenSharingUsers;
-QAction *screenShareAction = nullptr;
+QPointer<QAction> screenShareAction;
 QPointer<MainWindow> screenShareWindow;
 QPointer<QSplitter> screenShareSplit;
 QList<QPointer<QWidget>> hiddenInFullscreen;
@@ -168,13 +168,13 @@ extern "C" __declspec(dllexport) HWND __cdecl mumble_screenShareHostV1(BOOL reve
     if (!screenShareHost) return nullptr;
     if (reveal) {
         screenShareHost->show();
-        screenShareAction->setChecked(true);
+        if (screenShareAction) screenShareAction->setChecked(true);
     }
     return reinterpret_cast<HWND>(screenShareHost->winId());
 }
 
 extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareFullscreenV1(BOOL enabled) {
-    if (!screenShareWindow || !screenShareHost) return FALSE;
+    if (!screenShareWindow || !screenShareHost || !screenShareSplit) return FALSE;
     if (screenShareFullscreen == (enabled != FALSE)) return TRUE;
     screenShareFullscreen = enabled != FALSE;
     const auto window = reinterpret_cast<HWND>(screenShareWindow->winId());
@@ -227,6 +227,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareDarkV1() {
 }
 
 extern "C" __declspec(dllexport) void __cdecl mumble_screenShareSetLiveV1(const unsigned *users, unsigned count) {
+    if (!users && count) return;
     QSet<unsigned> current;
     for (unsigned i = 0; i < count; ++i) current.insert(users[i]);
     const auto changed = (screenSharingUsers - current) | (current - screenSharingUsers);
@@ -235,7 +236,9 @@ extern "C" __declspec(dllexport) void __cdecl mumble_screenShareSetLiveV1(const 
     for (const auto id : changed) {
         if (auto *user = ClientUser::get(id)) {
             const auto idx = screenShareModel->index(user);
-            emit screenShareModel->dataChanged(idx, idx.sibling(idx.row(), 1), {Qt::DisplayRole, Qt::AccessibleTextRole});
+            if (idx.isValid()) {
+                emit screenShareModel->dataChanged(idx, idx.sibling(idx.row(), 1), {Qt::DisplayRole, Qt::AccessibleTextRole});
+            }
         }
     }
 }
