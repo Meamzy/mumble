@@ -1,0 +1,7 @@
+# Windows x64 releases
+
+[Mumble Screen Share 0.9.5](Mumble-Screen-Share-0.9.5-windows-x64.zip) includes the Windows client and server, the runtime DLLs, the manifest with binary hashes, and a loopback server configuration. See the [archive checksum](Mumble-Screen-Share-0.9.5-windows-x64.zip.sha256) and [build instructions](../screen-share/BUILD.md).
+
+Version 0.9.5 adds Russian to the native controls and screen-share pane, polishes the compact and fullscreen layouts, and tightens capture and relay controls. The relay defaults to loopback and honors channel permissions. The archive documents the opt-in configuration for remote viewing.
+
+The local release tag is `screen-share-v0.9.5`.
