@@ -8,6 +8,10 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <section id="source-picker" aria-labelledby="picker-status" hidden>
+    <h2 id="picker-status" role="status">Choose a window or screen</h2>
+    <button id="leave-picker" type="button" hidden>Back to Mumble</button>
+  </section>
   <div class="toolbar" role="toolbar" aria-label="Screen sharing">
     <button id="share" disabled title="Choose a screen or window to share">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="11" rx="1"/><path d="M6 17h8M10 14v3m0-12v7m-3-4 3-3 3 3"/></svg>

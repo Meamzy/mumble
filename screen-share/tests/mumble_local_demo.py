@@ -683,8 +683,9 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             pages[0].wait("typeof window.__demoDismissPicker === 'function'", timeout=10)
             assert pages[0].evaluate("window.__demoCaptureOptions.activation")
             assert not USER32.IsWindowVisible(alice_panel), 'The picker must open before the split'
+            pages[0].wait("!document.querySelector('#source-picker').hidden && innerWidth >= 500 && innerHeight >= 280")
             pages[0].evaluate("window.__demoCancelPicker = false; window.__demoDismissPicker()")
-            pages[0].wait("!document.querySelector('#share').disabled")
+            pages[0].wait("!document.querySelector('#share').disabled && document.querySelector('#source-picker').hidden")
             assert not USER32.IsWindowVisible(alice_panel) and pages[0].evaluate("!document.querySelector('#preview').srcObject")
             print('PASS: native Share Screen requests capture with a gesture and cancellation leaves the split closed', flush=True)
             def start_fixture_capture():
@@ -886,6 +887,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             try:
                 native_user_labels(clients[1][0].pid, click_toolbar=True)
                 bob.wait("typeof window.__watchPicker.dismiss === 'function'", timeout=10)
+                bob.wait("!document.querySelector('#source-picker').hidden && document.querySelector('#leave-picker').hidden")
                 watch_visible = """!document.hidden && !document.querySelector('#watch-section').hidden &&
                     document.querySelector('#remote').srcObject === window.__watchPicker.stream &&
                     !document.querySelector('#preview').srcObject &&

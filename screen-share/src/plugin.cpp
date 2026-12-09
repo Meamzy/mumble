@@ -116,6 +116,7 @@ struct State {
     HWND window = nullptr;
     HWND pickerAnchor = nullptr;
     HWND pickerReturnFocus = nullptr;
+    RECT pickerOwnerBounds{};
     bool alive = true, ready = false, connected = false, visible = true, stoppedAnnouncement = false;
     bool fullscreen = false;
     ScreenShareHost dockHost = nullptr;
@@ -259,7 +260,7 @@ void fail(const std::wstring& text) {
     InvalidateRect(state->window, nullptr, TRUE);
     post({ {"type", "error"}, {"message", utf8(text.c_str())} });
 }
-bool restorePickerPlacement(bool restoreFocus);
+void cancelPickerForScopeChange();
 json context() {
     auto speakers = json::object();
     for (const auto& entry : state->speakers) speakers[std::to_string(entry.first)] = entry.second;
@@ -276,10 +277,7 @@ void invalidateScope() {
     if (state->setScreenShareLive) state->setScreenShareLive(nullptr, 0);
     state->pendingWatch.reset();
     state->shareRequestDeadline = 0;
-    if (state->pickerEpoch) {
-        state->pickerEpoch.reset();
-        restorePickerPlacement(true);
-    }
+    cancelPickerForScopeChange();
     state->pageContextEpoch.reset();
     state->speakers.clear();
     state->relayRequested = false;
@@ -338,10 +336,7 @@ void refresh(bool force = false, bool updateMembers = true) {
         state->relayRequested = false;
         state->pendingWatch.reset();
         state->shareRequestDeadline = 0;
-        if (state->pickerEpoch) {
-            state->pickerEpoch.reset();
-            restorePickerPlacement(true);
-        }
+        cancelPickerForScopeChange();
     }
     state->connected = connected; state->connection = connection; state->user = user; state->channel = channel;
     if (updateRoster) state->peers = std::move(peers);
@@ -419,6 +414,16 @@ void resizeBrowser() {
     if (state && state->controller) {
         const auto host = state->pickerAnchor ? state->pickerAnchor : state->window;
         RECT bounds{}; GetClientRect(host, &bounds);
+        if (state->pickerAnchor) {
+            const auto owner = GetParent(host);
+            RECT ownerBounds{};
+            if (GetClientRect(owner, &ownerBounds) && !IsRectEmpty(&ownerBounds) &&
+                (ownerBounds.right != bounds.right || ownerBounds.bottom != bounds.bottom) &&
+                SetWindowPos(host, nullptr, 0, 0, ownerBounds.right, ownerBounds.bottom, SWP_NOACTIVATE | SWP_NOZORDER)) {
+                bounds = ownerBounds;
+            }
+            GetWindowRect(owner, &state->pickerOwnerBounds);
+        }
         state->controller->put_Bounds(bounds);
         state->controller->put_IsVisible(IsWindowVisible(host));
         state->controller->NotifyParentWindowPositionChanged();
@@ -436,7 +441,11 @@ void clearPickerPlacement(bool restoreFocus) {
     const auto previousFocus = state->pickerReturnFocus;
     state->pickerAnchor = nullptr;
     state->pickerReturnFocus = nullptr;
-    if (anchor) DestroyWindow(anchor);
+    state->pickerOwnerBounds = {};
+    if (anchor) {
+        DestroyWindow(anchor);
+        post({{"type", "pickerHost"}, {"epoch", std::to_string(state->epoch)}, {"active", false}});
+    }
     if (!restoreFocus || !previousFocus || !IsWindowVisible(previousFocus)) return;
     const auto owner = GetAncestor(state->window, GA_ROOT);
     if (owner && GetAncestor(previousFocus, GA_ROOT) == owner &&
@@ -511,32 +520,56 @@ bool restorePickerPlacement(bool restoreFocus) {
     return true;
 }
 
+void reopenAfterPickerCancellation() {
+    if (state->controller || state->environment) closeBrowser();
+    if (state->screenSharePaneVisible) state->screenSharePaneVisible(FALSE);
+    if (state->alive) state->reopenBrowserAt = GetTickCount64() + 250;
+}
+
+void cancelPickerForScopeChange() {
+    if (!state->pickerEpoch) return;
+    if (state->pickerFocusDeadline) {
+        state->pickerEpoch.reset();
+        if (restorePickerPlacement(true)) return;
+    }
+    // A dispatched picker belongs to the old channel, and WebView2 can refuse
+    // reparenting while it is open. Close it before warming the new scope.
+    trace("Closing stale screen picker after Mumble scope changed");
+    reopenAfterPickerCancellation();
+}
+
 bool preparePickerView() {
     if (!state->controller) return false;
     state->pickerReturnFocus = GetFocus();
-    if (!IsWindowVisible(state->window)) {
-        // The Windows picker needs an active browser owner. Use a single visible
-        // pixel in Mumble while the actual screen-share pane stays hidden.
-        const auto owner = GetAncestor(state->window, GA_ROOT);
-        if (!owner || owner == state->window || !IsWindowVisible(owner) || IsIconic(owner)) {
-            trace("No visible Mumble window to host the source picker");
-            return false;
-        }
-        const auto anchor = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", nullptr,
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-            0, 0, 1, 1, owner, nullptr, module, nullptr);
-        if (!anchor) {
-            trace("Could not create the source picker anchor " + std::to_string(GetLastError()));
-            return false;
-        }
-        const auto result = state->controller->put_ParentWindow(anchor);
-        if (FAILED(result)) {
-            DestroyWindow(anchor);
-            trace("Could not attach WebView2 to the source picker anchor " + std::to_string(result));
-            return false;
-        }
-        state->pickerAnchor = anchor;
+    // WebView2 clips the picker to the view bounds. Use the full Mumble client
+    // area during source selection, even when the watch pane is already visible.
+    const auto owner = GetAncestor(state->window, GA_ROOT);
+    RECT bounds{};
+    if (!owner || owner == state->window || !IsWindowVisible(owner) || IsIconic(owner) ||
+        !GetClientRect(owner, &bounds) || IsRectEmpty(&bounds)) {
+        trace("No visible Mumble window to host the source picker");
+        return false;
     }
+    const auto anchor = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", nullptr,
+        WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, bounds.right, bounds.bottom, owner, nullptr, module, nullptr);
+    if (!anchor) {
+        trace("Could not create the source picker host " + std::to_string(GetLastError()));
+        return false;
+    }
+    const auto result = state->controller->put_ParentWindow(anchor);
+    if (FAILED(result)) {
+        DestroyWindow(anchor);
+        trace("Could not attach WebView2 to the source picker host " + std::to_string(result));
+        return false;
+    }
+    state->pickerAnchor = anchor;
+    post({{"type", "pickerHost"}, {"epoch", std::to_string(state->epoch)}, {"active", true},
+          {"canCancel", state->serverRelay && !state->relayRequested}});
+    if (!SetWindowPos(anchor, HWND_TOP, 0, 0, bounds.right, bounds.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+        trace("Could not show the source picker host " + std::to_string(GetLastError()));
+        return false;
+    }
+    trace("Native share picker host " + std::to_string(bounds.right) + "x" + std::to_string(bounds.bottom));
     resizeBrowser();
     return true;
 }
@@ -838,6 +871,13 @@ void createController(const std::shared_ptr<State>& current) {
                                 if (!restorePickerPlacement(outcome != "shown") || outcome == "failed") pickerFailureNotice();
                             }
                         }
+                        if (message["type"] == "cancelPicker" && active->pickerAnchor && active->pickerEpoch == active->epoch &&
+                            active->serverRelay && !active->relayRequested &&
+                            message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
+                            trace("Native share picker canceled from Mumble");
+                            reopenAfterPickerCancellation();
+                            return S_OK;
+                        }
                         if (message["type"] == "paneVisibility" && active->screenSharePaneVisible &&
                             message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
                             const auto visible = message.at("visible").get<bool>();
@@ -992,6 +1032,11 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                                                 L"Не удалось открыть трансляцию. Нажмите «Поделиться экраном» в Mumble, чтобы повторить попытку."));
             }
             if (state && state->reopenBrowserAt && GetTickCount64() >= state->reopenBrowserAt) openBrowser();
+            if (state && state->pickerAnchor) {
+                RECT ownerBounds{};
+                if (GetWindowRect(GetParent(state->pickerAnchor), &ownerBounds) &&
+                    !EqualRect(&ownerBounds, &state->pickerOwnerBounds)) resizeBrowser();
+            }
             refresh();
             dispatchPendingShare();
             if (state && state->stoppedAnnouncement && GetTickCount64() - state->lastSend >= 1000) {
@@ -1092,7 +1137,7 @@ extern "C" void __cdecl mumble_screenShareRequestShareV1() {
 }
 
 MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAPIVersion() { return {1, 2, 0}; }
-MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 7}; }
+MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 8}; }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getName() { return wrap("Mumble Screenshare"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAuthor() { return wrap("Mumble Screenshare contributors"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getDescription() {

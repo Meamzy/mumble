@@ -21,6 +21,7 @@ const russian = {
   "Screen": "Экран",
   "No other users in this channel.": "В канале больше никого нет.",
   "Choose a window or screen": "Выберите окно или экран",
+  "Back to Mumble": "Вернуться в Mumble",
   "Starting screen sharing…": "Запуск демонстрации экрана…",
   "Screen shares available": "Доступны трансляции",
   "No one is sharing": "Сейчас никто не делится экраном",
@@ -240,6 +241,7 @@ function applyLocale(locale) {
 const bridge = window.chrome?.webview;
 let context = { epoch: '', connected: false, peers: [], rtcConfig: {} };
 let stream = null, shareSession = '', capturePending = false, watching = null;
+let nativePickerHost = null;
 let shareSourceState = '';
 let captureLifetime = null, relayLive = false;
 const outgoing = new Map(), presence = new Map();
@@ -384,7 +386,7 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.7', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.8', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
@@ -404,6 +406,9 @@ function render() {
   document.documentElement.classList.toggle('native-pane', context.nativePane === true);
   document.documentElement.classList.toggle('watching', watching !== null);
   document.documentElement.classList.toggle('sharing', stream !== null);
+  $('source-picker').hidden = !nativePickerHost;
+  $('picker-status').textContent = t(captureSource ? 'Starting screen sharing…' : 'Choose a window or screen');
+  $('leave-picker').hidden = nativePickerHost?.canCancel !== true || !!captureSource || !!stream || !!watching;
   const liveShares = context.connected && context.peers.some(peer => liveSession(peer.id));
   $('idle-title').textContent = t(capturePending ? (captureSource ? 'Starting screen sharing…' : 'Choose a window or screen')
     : !context.connected ? 'Not connected' : liveShares ? 'Screen shares available' : 'No one is sharing');
@@ -917,7 +922,10 @@ async function handleSignal(peer, message) {
 function updateContext(next) {
   const changed = next.epoch !== context.epoch;
   const closePreviousPane = changed && (stream || watching);
-  if (changed) stopAll();
+  if (changed) {
+    nativePickerHost = null;
+    stopAll();
+  }
   const oldPeers = new Set(context.peers.map(p => p.id));
   context = next;
   if (closePreviousPane) presentScreenShare(false);
@@ -938,6 +946,10 @@ bridge?.addEventListener('message', event => {
   if (!message || typeof message !== 'object') return;
   if (message.type === 'captureGeometry') geometryRequests.get(message.id)?.(message.geometry);
   if (message.type === 'context') updateContext(message);
+  if (message.type === 'pickerHost' && message.epoch === context.epoch && context.nativePane) {
+    nativePickerHost = message.active === true ? message : null;
+    render();
+  }
   if (message.type === 'packet' && message.epoch === context.epoch && context.peers.some(p => p.id === message.sender))
     void signaler.receive(message.sender, message.packet).catch(report);
   if (message.type === 'error' && typeof message.message === 'string') status(message.message);
@@ -963,6 +975,11 @@ bridge?.addEventListener('message', event => {
   }
 });
 $('share').addEventListener('click', () => void startShare());
+$('leave-picker').addEventListener('click', () => {
+  if (nativePickerHost?.canCancel && !captureSource && !stream && !watching) {
+    post({ type: 'cancelPicker', epoch: context.epoch });
+  }
+});
 // WebView invokes this fixed entry point for the native toolbar click.
 if (bridge) Object.defineProperty(window, 'mumbleRequestScreenShare', { value: () => {
   const epoch = context.epoch;
