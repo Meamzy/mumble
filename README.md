@@ -2,6 +2,8 @@
 
 # Mumble - Open Source voice-chat software
 
+This checkout contains the Mumble Screen Share fork. [Separate client and server downloads](releases/README.md) · [Screen share source and build guides](screen-share/README.md)
+
 [![https://www.mumble.info](https://img.shields.io/badge/Website-https%3A%2F%2Fwww.mumble.info-blue?style=for-the-badge)](https://www.mumble.info)
 
 [![#mumble:matrix.org](https://img.shields.io/matrix/mumble:matrix.org?label=%23mumble:matrix.org&style=for-the-badge)](https://matrix.to/#/#mumble:matrix.org)

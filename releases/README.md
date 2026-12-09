@@ -1,27 +1,16 @@
-# Windows x64 releases
+# Mumble Screen Share releases
 
 ## 0.9.8
 
-[Mumble Screen Share 0.9.8](Mumble-Screen-Share-0.9.8-windows-x64.zip) gives the Windows source picker room to display inside the client. The share pane opens after you choose a source. [Archive checksum](Mumble-Screen-Share-0.9.8-windows-x64.zip.sha256)
+| Download | Use | SHA-256 |
+| --- | --- | --- |
+| [Windows x64 client ZIP](Mumble-Screen-Share-Client-0.9.8-windows-x64.zip) | Share or watch from a Windows PC | [Checksum](Mumble-Screen-Share-Client-0.9.8-windows-x64.zip.sha256) |
+| [Windows x64 server ZIP](Mumble-Screen-Share-Server-0.9.8-windows-x64.zip) | Host the voice server and screen-share relay on Windows | [Checksum](Mumble-Screen-Share-Server-0.9.8-windows-x64.zip.sha256) |
 
-The local release tag is `screen-share-v0.9.8`.
+Both downloads contain the exact tested binaries from `screen-share-v0.9.8`. Verify the ZIP checksum before extracting it. [Client setup](../screen-share/release/CLIENT.md) · [Server setup](../screen-share/release/SERVER.md)
 
-## 0.9.7
+The Linux server has a [native build recipe](../screen-share/BUILD.md#linux-server). A Linux binary and relay test are pending.
 
-[Mumble Screen Share 0.9.7](Mumble-Screen-Share-0.9.7-windows-x64.zip) fixes how the native toolbar opens the Windows source picker. Canceling keeps the current layout and any stream already playing. [Archive checksum](Mumble-Screen-Share-0.9.7-windows-x64.zip.sha256)
+## Earlier combined ZIPs
 
-The local release tag is `screen-share-v0.9.7`.
-
-## 0.9.6
-
-[Mumble Screen Share 0.9.6](Mumble-Screen-Share-0.9.6-windows-x64.zip) opens the Windows picker from the native toolbar, keeps chat and log out of the active stream pane, and restores them on stop. Audio is requested by default. The sharer can change resolution and frame-rate caps independently while streaming. [Archive checksum](Mumble-Screen-Share-0.9.6-windows-x64.zip.sha256)
-
-The local release tag is `screen-share-v0.9.6`.
-
-## 0.9.5
-
-[Mumble Screen Share 0.9.5](Mumble-Screen-Share-0.9.5-windows-x64.zip) includes the Windows client and server, the runtime DLLs, the manifest with binary hashes, and a loopback server configuration. See the [archive checksum](Mumble-Screen-Share-0.9.5-windows-x64.zip.sha256) and [build instructions](../screen-share/BUILD.md).
-
-Version 0.9.5 adds Russian to the native controls and screen-share pane, polishes the compact and fullscreen layouts, and tightens capture and relay controls. The relay defaults to loopback and honors channel permissions. The archive documents the opt-in configuration for remote viewing.
-
-The local release tag is `screen-share-v0.9.5`.
+The original 0.9.8 bundle and the 0.9.5–0.9.7 bundles are available in `releases/` at their original Git tags `screen-share-v0.9.5` through `screen-share-v0.9.8`.

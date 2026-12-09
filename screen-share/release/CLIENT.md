@@ -1,0 +1,12 @@
+# Mumble Screen Share client for Windows x64
+
+1. Verify the ZIP against its accompanying SHA-256 file, then extract the entire folder.
+2. Run `mumble.exe`. Keep `renamenoise.dll` and `speexdsp.dll` beside the executable.
+3. Join the patched Mumble server and the same channel as the other participants.
+4. Click **Share Screen** and choose a source in the Windows picker. To watch, right-click the user marked **Live** and choose **Watch Screen Share**.
+
+The client uses the Edge WebView2 Runtime and the x64 Microsoft Visual C++ Redistributable. [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) · [Visual C++ runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+
+Audio is requested by default. Enable it in the picker when the source provides it. System audio can include Mumble voice and other apps. Set resolution and frame rate independently in the share pane. Select Russian in Mumble’s interface settings and restart to apply it.
+
+`version.json` records the version, upstream revisions and SHA-256 of each binary. This build is unsigned.

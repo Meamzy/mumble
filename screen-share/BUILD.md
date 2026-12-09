@@ -1,8 +1,10 @@
-# Build the Windows client and server
+# Build Mumble Screen Share
 
 Run these commands from the root of the integrated Mumble checkout. The branch uses Mumble 1.5.939 at `dfbac8d3d9c967003e74b4ffc5610f7d45e8f666`. The client includes Mumble and Qt translations. The server includes the WebRTC relay.
 
-## Prepare the build inputs
+## Windows x64
+
+### Prepare the build inputs
 
 Use Visual Studio 2022 with the x64 MSVC C++ tools, a Windows 10 or 11 SDK, CMake 3.24 or newer, Git, and Python 3. Keep the upstream Mumble submodules at the revisions recorded in the branch.
 
@@ -32,7 +34,7 @@ For the relay, use a clean checkout of libdatachannel v0.24.9 including its pinn
 git clone --branch v0.24.9 --recurse-submodules https://github.com/paullouisageneau/libdatachannel.git ..\libdatachannel
 ```
 
-## Compile
+### Compile
 
 The build command uses the inputs above offline. For an existing verified SDK, pass its directory to `-DepsRoot`.
 
@@ -42,10 +44,27 @@ The build command uses the inputs above offline. For an existing verified SDK, p
 
 The default output root is `out\screen-share-x64`. The client files `mumble.exe`, `renamenoise.dll`, and `speexdsp.dll` are in `client\Release`. The server executable is in `server\Release\mumble-server.exe`. To select an existing tool installation or another build directory, pass `-CMake`, `-Python`, `-VisualStudioInstance`, `-WindowsSdkRoot`, or `-BuildRoot`.
 
-## Package
+### Package
 
-The packaging command writes the Windows ZIP and its SHA-256 checksum under `releases`.
+The packaging command writes separate client and server ZIPs with SHA-256 files under `releases`. Use either pair of component inputs to package one component independently.
 
 ```powershell
 python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel
 ```
+
+## Linux server
+
+The native CMake target uses the Linux Qt5 and OpenSSL libraries. The shell script builds the server only with the pinned libdatachannel checkout from the build steps above. Use CMake 3.21 or newer for bundled libSRTP.
+
+On Ubuntu 24.04, install the build dependencies and the SQLite driver from your distro’s package repositories.
+
+```bash
+sudo apt install build-essential cmake pkg-config git python3 qtbase5-dev \
+    libboost-dev libssl-dev libprotobuf-dev libprotoc-dev protobuf-compiler \
+    libcap-dev libqt5sql5-sqlite
+bash screen-share/scripts/Build-Linux-Server.sh ../libdatachannel
+```
+
+The executable is `out/server-linux/mumble-server`. Run `ldd out/server-linux/mumble-server` to inspect shared library dependencies. Use a copy of the [sample INI](release/screen-share-local.ini) in a writable directory and follow the [server setup guide](release/SERVER.md).
+
+This Linux recipe still needs a native build, startup check, and a Windows-client relay test before a Linux binary is listed. A Linux package should name its tested distro and CPU architecture.

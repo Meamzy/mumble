@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package only the built binaries, release metadata and assigned notices."""
+"""Package the Windows client and server as independent downloads."""
 
 import argparse
 import hashlib
@@ -14,78 +14,104 @@ def checksum(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_entry(archive, name, data):
-    entry = ZipInfo(name)
-    entry.compress_type = ZIP_DEFLATED
-    archive.writestr(entry, data, compresslevel=6)
+def write_package(releases, release, component, binaries, documents):
+    version = release['version']
+    platform = 'windows-x64'
+    name = f'Mumble-Screen-Share-{component.title()}-{version}-{platform}'
+    manifest = {
+        **release,
+        'component': component,
+        'platform': platform,
+        'files': {filename: checksum(data).upper() for filename, data in binaries.items()},
+    }
+    entries = {**binaries, **{filename: source.read_bytes() for filename, source in documents.items()}}
+    entries['version.json'] = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
+
+    releases.mkdir(exist_ok=True)
+    archive = releases / f'{name}.zip'
+    prefix = f'{name}/'
+    with tempfile.NamedTemporaryFile(dir=releases, suffix='.zip', delete=False) as pending:
+        candidate = Path(pending.name)
+    digest_file = candidate.with_suffix('.zip.sha256')
+    try:
+        with ZipFile(candidate, 'w') as package:
+            for filename, data in entries.items():
+                entry = ZipInfo(prefix + filename)
+                entry.compress_type = ZIP_DEFLATED
+                package.writestr(entry, data, compresslevel=6)
+        with ZipFile(candidate) as package:
+            if package.testzip() is not None or any(
+                checksum(package.read(prefix + filename)).upper() != digest
+                for filename, digest in manifest['files'].items()
+            ):
+                raise ValueError(f'{component} archive verification failed')
+        digest = checksum(candidate.read_bytes())
+        digest_file.write_text(f'{digest}  {archive.name}\n', encoding='ascii', newline='\n')
+        candidate.replace(archive)
+        digest_file.replace(archive.with_suffix('.zip.sha256'))
+    finally:
+        candidate.unlink(missing_ok=True)
+        digest_file.unlink(missing_ok=True)
+    print(f'{archive}\nSHA-256 {digest}')
 
 
 def main():
-    options = argparse.ArgumentParser(description=__doc__)
-    options.add_argument('--client-dir', required=True, type=Path)
-    options.add_argument('--server-dir', required=True, type=Path)
-    options.add_argument('--deps-root', required=True, type=Path)
-    options.add_argument('--media-source', required=True, type=Path)
-    args = options.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--client-dir', type=Path)
+    parser.add_argument('--server-dir', type=Path)
+    parser.add_argument('--deps-root', type=Path, help='verified WebView2 SDK directory for the client')
+    parser.add_argument('--media-source', type=Path, help='libdatachannel source directory for server licenses')
+    args = parser.parse_args()
+    if args.client_dir is None and args.server_dir is None:
+        parser.error('specify --client-dir, --server-dir, or both')
+    if args.client_dir is not None and args.deps_root is None:
+        parser.error('--client-dir requires --deps-root')
+    if args.server_dir is not None and args.media_source is None:
+        parser.error('--server-dir requires --media-source')
 
     feature = Path(__file__).resolve().parents[1]
     repo = feature.parent
-    manifest = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))
-    version = manifest['version']
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+    release = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))
+    if not re.fullmatch(r'\d+\.\d+\.\d+', release['version']):
         raise ValueError('Invalid release version')
-    receipt = json.loads((args.deps_root / 'verification.json').read_text(encoding='utf-8'))
-    sdk = receipt['webview2Directory']
-    if not receipt['webview2SignatureVerified'] or not re.fullmatch(r'webview2-1\.0\.3296\.44-[a-f0-9]+', sdk):
-        raise ValueError('Expected the verified WebView2 SDK')
 
-    files = {name: args.client_dir / name for name in ('mumble.exe', 'renamenoise.dll', 'speexdsp.dll')}
-    files['mumble-server.exe'] = args.server_dir / 'mumble-server.exe'
-    binaries = {name: file.read_bytes() for name, file in files.items()}
-    manifest['files'] = {name: checksum(data).upper() for name, data in binaries.items()}
-
-    media = args.media_source
     notices = {
-        'Mumble.txt': repo / 'LICENSE',
-        'nlohmann-json.txt': args.deps_root / 'licenses/nlohmann-json-LICENSE.txt',
-        'WebView2.txt': args.deps_root / sdk / 'LICENSE.txt',
-        'libdatachannel.txt': media / 'LICENSE',
-        'libjuice.txt': media / 'deps/libjuice/LICENSE',
-        'libsrtp.txt': media / 'deps/libsrtp/LICENSE',
-        'usrsctp.txt': media / 'deps/usrsctp/LICENSE.md',
-        'plog.txt': media / 'deps/plog/LICENSE',
+        'licenses/Mumble.txt': repo / 'LICENSE',
+        'licenses/nlohmann-json.txt': repo / '3rdparty/nlohmann_json/LICENSE.MIT',
+        'licenses/GSL.txt': repo / '3rdparty/gsl/LICENSE',
+        **{f'licenses/upstream/{path.name}': path for path in sorted((repo / '3rdPartyLicenses').glob('*.txt'))},
     }
-    files = {f'licenses/{name}': location for name, location in notices.items()}
-    for location in sorted((repo / '3rdPartyLicenses').glob('*.txt')):
-        files[f'licenses/upstream/{location.name}'] = location
-    for name in ('README.md', 'screen-share-local.ini'):
-        files[name] = feature / 'release' / name
-
     releases = repo / 'releases'
-    releases.mkdir(exist_ok=True)
-    archive = releases / f'Mumble-Screen-Share-{version}-windows-x64.zip'
-    prefix = f'Mumble Screen Share {version}/'
-    with tempfile.TemporaryDirectory(dir=releases) as directory:
-        candidate = Path(directory) / archive.name
-        with ZipFile(candidate, 'w') as package:
-            for name, data in binaries.items():
-                write_entry(package, prefix + name, data)
-            for name, path in files.items():
-                write_entry(package, prefix + name, path.read_bytes())
-            write_entry(package, prefix + 'version.json', json.dumps(manifest, indent=2).encode())
-        with ZipFile(candidate) as package:
-            if package.testzip() is not None or any(
-                checksum(package.read(prefix + name)).upper() != digest
-                for name, digest in manifest['files'].items()
-            ):
-                raise ValueError('Release archive verification failed')
-        digest = checksum(candidate.read_bytes())
-        candidate.replace(archive)
-        digest_file = Path(directory) / (archive.name + '.sha256')
-        digest_file.write_text(f'{digest}  {archive.name}\n', encoding='ascii', newline='\n')
-        digest_file.replace(archive.with_suffix('.zip.sha256'))
-    print(archive)
-    print(f'SHA-256 {digest}')
+    if args.client_dir is not None:
+        receipt = json.loads((args.deps_root / 'verification.json').read_text(encoding='utf-8'))
+        sdk = receipt['webview2Directory']
+        if receipt['webview2SignatureVerified'] is not True or not re.fullmatch(r'webview2-1\.0\.3296\.44-[a-f0-9]+', sdk):
+            raise ValueError('Expected the verified WebView2 SDK')
+        binaries = {
+            name: (args.client_dir / name).read_bytes()
+            for name in ('mumble.exe', 'renamenoise.dll', 'speexdsp.dll')
+        }
+        write_package(releases, release, 'client', binaries, {
+            **notices,
+            'README.md': feature / 'release/CLIENT.md',
+            'licenses/WebView2.txt': args.deps_root / sdk / 'LICENSE.txt',
+            'licenses/Renamenoise.txt': repo / '3rdparty/renamenoise/COPYING',
+            'licenses/SpeexDSP.txt': repo / '3rdparty/speexdsp/COPYING',
+        })
+
+    if args.server_dir is not None:
+        media = args.media_source
+        binaries = {'mumble-server.exe': (args.server_dir / 'mumble-server.exe').read_bytes()}
+        write_package(releases, release, 'server', binaries, {
+            **notices,
+            'README.md': feature / 'release/SERVER.md',
+            'screen-share-local.ini': feature / 'release/screen-share-local.ini',
+            'licenses/libdatachannel.txt': media / 'LICENSE',
+            'licenses/libjuice.txt': media / 'deps/libjuice/LICENSE',
+            'licenses/libsrtp.txt': media / 'deps/libsrtp/LICENSE',
+            'licenses/usrsctp.txt': media / 'deps/usrsctp/LICENSE.md',
+            'licenses/plog.txt': media / 'deps/plog/LICENSE',
+        })
 
 
 if __name__ == '__main__':
