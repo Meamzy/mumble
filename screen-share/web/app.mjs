@@ -1,6 +1,6 @@
 import { Signaler, token, isToken } from './signaling.mjs';
 import { LivePlayer } from './live-player.mjs';
-import { prepareVideo } from './capture.mjs';
+import { captureAudioOptions, prepareVideo, selectCaptureAudio } from './capture.mjs';
 import { createDescription, rtcSummary, hasTurn, setupFailure, monitorRelay, videoEncoding, receivedVideo } from './rtc.mjs';
 
 // English source strings are the fallback and also identify messages received from older clients.
@@ -13,7 +13,13 @@ const russian = {
   "Choose a screen or window to share": "Выбрать экран или окно для демонстрации",
   "Share screen": "Поделиться экраном",
   "Stop sharing": "Завершить демонстрацию",
-  "Share audio": "Передавать звук",
+  "Application audio": "Звук приложения",
+  "System audio": "Системный звук",
+  "Off": "Выкл.",
+  "System audio blocked. Video is still sharing.": "Системный звук заблокирован. Трансляция видео продолжается.",
+  "Sharing video only. Select a window and enable application audio.": "Транслируется только видео. Выберите окно и включите звук приложения.",
+  "This server allows one live share at a time. Wait for the current share to end.": "На сервере может идти только одна трансляция. Дождитесь окончания текущей трансляции.",
+  "Finish choosing a share source before watching.": "Завершите выбор источника трансляции, прежде чем начать просмотр.",
   "Color theme": "Цветовая тема",
   "Dark": "Тёмная",
   "Lite": "Светлая",
@@ -196,7 +202,8 @@ const russian = {
   "24 fps": "24 кадр/с",
   "30 fps": "30 кадр/с",
   "60 fps": "60 кадр/с",
-  "If the picker offers audio, turn it on there. System audio includes Mumble and other apps.": "Если в окне выбора есть переключатель звука, включите его. При передаче системного звука слышны Mumble и другие приложения."
+  "Choose a window and enable application audio in the picker.": "Выберите окно и включите звук приложения.",
+  "System audio includes Mumble and other apps.": "В системный звук входят голоса Mumble и звук других приложений."
 };
 
 const $ = id => document.getElementById(id);
@@ -256,6 +263,7 @@ const geometryRequests = new Map();
 const senderUpdates = new WeakMap();
 const capturePreferencesKey = 'mumble-screenshare.capture';
 let captureSource = null;
+let captureAudio = null;
 let displayTrack = null;
 let preparedVideo = null;
 let lastLiveUsers = '';
@@ -294,10 +302,12 @@ try {
   const saved = JSON.parse(localStorage.getItem(capturePreferencesKey));
   if ([480, 720, 1080, 1440].includes(saved?.height)) $('resolution').value = String(saved.height);
   if ([24, 30, 60].includes(saved?.fps)) $('framerate').value = String(saved.fps);
-  if (typeof saved?.audio === 'boolean') $('sound').checked = saved.audio;
+  if (saved?.audio === 'off' || saved?.audio === false) $('sound').value = 'off';
 } catch { /* The built-in defaults work without stored preferences. */ }
 function persistCapturePreferences() {
-  try { localStorage.setItem(capturePreferencesKey, JSON.stringify({ ...captureLimits(), audio: $('sound').checked })); }
+  // The native toolbar can open the picker without showing this page's audio setting.
+  const audio = $('sound').value === 'off' ? 'off' : 'application';
+  try { localStorage.setItem(capturePreferencesKey, JSON.stringify({ ...captureLimits(), audio })); }
   catch { /* An optional preference. */ }
 }
 function configureVideoSender(sender, relay) {
@@ -377,7 +387,9 @@ const player = new LivePlayer({ video: $('remote'), section: $('watch-section'),
   enableVideo: $('enable-video'), translate: t, report, requestHostFullscreen: enabled => post({ type: 'fullscreen', enabled }) });
 function captureAudioState() {
   const sound = stream?.getAudioTracks().some(track => track.readyState === 'live');
-  $('capture-audio').textContent = t(sound ? 'Audio on' : 'Video only');
+  const source = captureAudio?.published;
+  $('capture-audio').textContent = t(!sound ? 'Video only' :
+    source === 'application' ? 'Application audio' : source === 'system' ? 'System audio' : 'Audio on');
 }
 function connectionPhase(entry, phase) {
   entry.phase = entry.pc?.connectionState === 'connected' ? 'Live' : phase;
@@ -389,7 +401,8 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.10', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.11', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    captureAudio,
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
@@ -451,7 +464,10 @@ function render() {
   $('resolution').disabled = capturePending && !stream;
   $('framerate').disabled = capturePending && !stream;
   $('sound').disabled = !!stream || capturePending;
-  $('audio-note').hidden = !context.connected || !$('sound').checked || !!stream || !!watching || capturePending;
+  const audioMode = $('sound').value;
+  $('audio-note').hidden = !context.connected || audioMode === 'off' || !!stream || !!watching || capturePending;
+  $('audio-note').textContent = t(audioMode === 'system' ? 'System audio includes Mumble and other apps.' :
+    'Choose a window and enable application audio in the picker.');
   $('preview-section').hidden = !stream;
   const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
   $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
@@ -659,6 +675,11 @@ async function startShare(onPickerResult) {
     onPickerResult?.('closed');
     return;
   }
+  if (context.serverRelay && watching) {
+    status('This server allows one live share at a time. Wait for the current share to end.');
+    onPickerResult?.('closed');
+    return;
+  }
   if (!context.connected) {
     status('Join a Mumble channel before sharing your screen.');
     onPickerResult?.('failed');
@@ -673,17 +694,17 @@ async function startShare(onPickerResult) {
   const attempt = new AbortController();
   captureLifetime = attempt;
   capturePending = true;
+  captureAudio = null;
   status('Choose a window or screen');
   render();
   try {
     const { height, fps } = captureLimits();
-    const requestAudio = $('sound').checked;
+    const audioMode = $('sound').value;
+    const audioOptions = captureAudioOptions(audioMode);
     // Must run in this click handler: display capture requires transient activation.
     const captured = await navigator.mediaDevices.getDisplayMedia({
       video: { displaySurface: 'window', frameRate: { ideal: fps, max: fps } },
-      audio: requestAudio,
-      systemAudio: requestAudio ? 'include' : 'exclude',
-      windowAudio: requestAudio ? 'window' : 'exclude',
+      ...audioOptions,
       selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude'
     });
     if (attempt.signal.aborted) { captured.getTracks().forEach(t => t.stop()); return; }
@@ -692,6 +713,9 @@ async function startShare(onPickerResult) {
     render();
     const sourceVideo = captured.getVideoTracks().find(track => track.readyState === 'live');
     if (!sourceVideo) throw new Error('The selected source did not provide live video.');
+    const displaySurface = sourceVideo.getSettings().displaySurface ?? 'unknown';
+    const { track: audio, returned, published } = selectCaptureAudio(captured.getAudioTracks(), displaySurface, audioMode);
+    captureAudio = { requested: audioMode, displaySurface, returned, published };
     displayTrack = sourceVideo;
     sourceVideo.addEventListener('ended', () => {
       if (captureSource === captured) { stopLocal(); status('Screen sharing stopped.'); }
@@ -716,10 +740,18 @@ async function startShare(onPickerResult) {
       captureStateChanged();
     }
     const video = preparedVideo?.track ?? sourceVideo;
-    stream = new MediaStream([video, ...captured.getAudioTracks()]);
-    if (context.serverRelay && watching) unwatch();
+    const audioLive = audio?.readyState === 'live';
+    if (!audioLive) captureAudio.published = 'none';
+    stream = new MediaStream(audioLive ? [video, audio] : [video]);
+    let videoOnlyReason;
+    if (audioOptions.audio && !audioLive) {
+      videoOnlyReason = audioMode === 'application' ? (returned.includes('system')
+        ? 'System audio blocked. Video is still sharing.'
+        : 'Sharing video only. Select a window and enable application audio.')
+        : 'Sharing video only. Select an audio-capable source and enable audio in the capture picker.';
+    }
     shareSession = token();
-    video.contentHint = sourceVideo.getSettings().displaySurface === 'monitor' ? 'motion' : 'detail';
+    video.contentHint = displaySurface === 'monitor' ? 'motion' : 'detail';
     if (video !== sourceVideo) video.addEventListener('ended', () => {
       if (captureSource === captured) { stopLocal(true, false); status('The capture stopped producing video.'); }
     }, { signal: attempt.signal });
@@ -736,15 +768,12 @@ async function startShare(onPickerResult) {
       relayPublisher = pc;
       const { sender } = relayMedia(pc, video, 'sendonly', 'video', 'video/vp8', [videoEncoding(height, true, fps)]);
       configureVideoSender(sender, true);
-      const audio = captured.getAudioTracks()[0];
-      if (audio) relayMedia(pc, audio, 'sendonly', 'audio', 'audio/opus');
+      for (const track of stream.getAudioTracks()) relayMedia(pc, track, 'sendonly', 'audio', 'audio/opus');
       monitorRelay(pc, attempt.signal, {
         connected() {
           relayLive = true;
           announceShare();
-          status(requestAudio && !audio
-            ? 'Sharing video only. Select an audio-capable source and enable audio in the capture picker.'
-            : 'Sharing through the Mumble server.');
+          status(videoOnlyReason || 'Sharing through the Mumble server.');
           render();
         },
         interrupted() { status('Share interrupted. Reconnecting to the server relay…'); },
@@ -758,9 +787,7 @@ async function startShare(onPickerResult) {
       return;
     }
     announceShare();
-    status(requestAudio && !stream.getAudioTracks().length
-      ? 'Sharing video only. The selected source did not provide audio; choose a source with audio enabled.'
-      : 'Sharing your screen.');
+    status(videoOnlyReason || 'Sharing your screen.');
   } catch (e) {
     if (attempt.signal.aborted) return;
     stopLocal(true, false);
@@ -795,8 +822,9 @@ function receiveTracks(entry) {
 
 async function watch(peer, session) {
   if (!context.peers.some(p => p.id === peer) || !isToken(session)) return;
-  unwatch(true, false);
+  if (context.serverRelay && capturePending) { status('Finish choosing a share source before watching.'); return; }
   if (context.serverRelay && stream) { status('Stop sharing before watching another screen.'); return; }
+  unwatch(true, false);
   const entry = { peer, session, lifetime: new AbortController(), pc: null, timeout: null, audioEnergy: 0, audioDuration: 0,
     requestAcknowledged: false, answerAcknowledged: false, phase: 'Sending screen request…' };
   watching = entry;

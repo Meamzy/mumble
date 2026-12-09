@@ -64,8 +64,7 @@ button:disabled, select:disabled, input:disabled { opacity: .48; }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--selection); outline-offset: 1px; }
 button svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3; }
 .toolbar { min-height: 42px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-.check { display: inline-flex; align-items: center; gap: 5px; margin-left: 5px; white-space: nowrap; }
-.check input { margin: 0; accent-color: var(--selection); }
+.audio-mode { display: inline-flex; align-items: center; gap: 5px; margin-left: 5px; white-space: nowrap; }
 .video-limits { display: grid; grid-template-columns: auto auto auto auto; align-items: center; gap: 4px; max-width: 100%; }
 .video-limits label { font-size: 12px; }
 .video-limits label[for="framerate"] { margin-left: 5px; }
@@ -158,7 +157,7 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; }
 #volume-menu input { grid-column: 1 / -1; margin: 0; width: 100%; accent-color: var(--selection); }
 .live-controls button[aria-pressed=true]:not(:disabled) { background: var(--header); }
 .native-pane.watching:not(.sharing) :is(.toolbar, .audio-note) { display: none; }
-.sharing .toolbar .check { display: none; }
+.sharing .toolbar .audio-mode { display: none; }
 #fill { display: none; }
 .fullscreen #fill { display: inline-flex; }
 .fullscreen.fill-video :is(#remote, #held-frame) { object-fit: cover; }
@@ -204,7 +203,7 @@ dialog p { margin: 7px 0; font-size: 12px; }
   main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(105px, 32%) minmax(0, 1fr); }
   th + th { width: 112px; }
   .theme-select { width: 65px; }
-  .check { margin-left: 0; }
+  .audio-mode { margin-left: 0; }
   .statusbar { align-items: flex-start; }
   .connection-status { max-width: 142px; }
 }

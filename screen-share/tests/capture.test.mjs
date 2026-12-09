@@ -1,7 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { prepareVideo, screenShareSize } from '../web/capture.mjs';
+import { captureAudioOptions, prepareVideo, screenShareSize, selectCaptureAudio } from '../web/capture.mjs';
+
+function audioTrack(label, readyState = 'live') {
+  return { label, readyState, stop() { this.readyState = 'ended'; } };
+}
+
+test('application audio stops the system fallback before publishing a window', () => {
+  const fallback = audioTrack('System Audio');
+  assert.deepEqual(captureAudioOptions('application'), { audio: true, systemAudio: 'exclude', windowAudio: 'window' });
+  assert.deepEqual(selectCaptureAudio([fallback], 'window', 'application'), {
+    track: null, returned: ['system'], published: 'none'
+  });
+  assert.equal(fallback.readyState, 'ended');
+});
+
+test('application audio keeps one verified window track and rejects other audio sources', () => {
+  const system = audioTrack('System Audio');
+  const application = audioTrack('Application Audio');
+  const unknown = audioTrack('Other audio');
+  assert.deepEqual(selectCaptureAudio([system, application, unknown], 'window', 'application'), {
+    track: application, returned: ['system', 'application', 'unknown'], published: 'application'
+  });
+  assert.equal(application.readyState, 'live');
+  assert.equal(system.readyState, 'ended');
+  assert.equal(unknown.readyState, 'ended');
+  assert.equal(selectCaptureAudio([application], 'monitor', 'application').track, null);
+  assert.equal(application.readyState, 'ended');
+});
+
+test('system audio is explicit and off stops every returned track', () => {
+  const system = audioTrack('System Audio');
+  assert.deepEqual(captureAudioOptions('system'), { audio: true, systemAudio: 'include', windowAudio: 'system' });
+  assert.equal(selectCaptureAudio([system], 'monitor', 'system').track, system);
+  assert.deepEqual(captureAudioOptions('off'), { audio: false, systemAudio: 'exclude', windowAudio: 'exclude' });
+  assert.equal(selectCaptureAudio([system], 'monitor', 'off').track, null);
+  assert.equal(system.readyState, 'ended');
+});
 
 test('capture limits preserve the full source within both preset dimensions', () => {
   assert.deepEqual(screenShareSize(1920, 2092, 1080), [990, 1080]);

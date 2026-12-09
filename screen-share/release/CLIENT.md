@@ -7,6 +7,6 @@
 
 The client uses the Edge WebView2 Runtime and the x64 Microsoft Visual C++ Redistributable. [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) · [Visual C++ runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
 
-Audio is requested by default. Enable it in the picker when the source provides it. System audio can include Mumble voice and other apps. Set resolution and frame rate independently in the share pane. Select Russian in Mumble’s interface settings and restart to apply it.
+Application audio is selected by default. Choose a window and enable its application audio in the picker. The client blocks a system-audio fallback in this mode. Select **System audio** in Mumble when you want the desktop mix, including Mumble voice and other apps. Set resolution and frame rate independently in the share pane. Select Russian in Mumble’s interface settings and restart to apply it.
 
 `version.json` records the version, upstream revisions and SHA-256 of each binary. This build is unsigned.

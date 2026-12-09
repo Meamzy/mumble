@@ -698,12 +698,14 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             default_limits = pages[0].evaluate("""({
                 height: Number(document.querySelector('#resolution').value),
                 fps: Number(document.querySelector('#framerate').value),
-                audio: document.querySelector('#sound').checked
+                audio: document.querySelector('#sound').value
             })""")
-            assert default_limits == {'height': 1080, 'fps': 30, 'audio': True}, default_limits
+            assert default_limits == {'height': 1080, 'fps': 30, 'audio': 'application'}, default_limits
             native_user_labels(clients[0][0].pid, click_toolbar=True)
             pages[0].wait("typeof window.__demoDismissPicker === 'function'", timeout=10)
             assert pages[0].evaluate("window.__demoCaptureOptions.activation")
+            assert pages[0].evaluate("""window.__demoCaptureOptions.audio && window.__demoCaptureOptions.systemAudio === 'exclude' &&
+                window.__demoCaptureOptions.windowAudio === 'window'""")
             assert not USER32.IsWindowVisible(alice_panel), 'The picker must open before the split'
             pages[0].wait("!document.querySelector('#source-picker').hidden && innerWidth >= 500 && innerHeight >= 280")
             pages[0].evaluate("window.__demoCancelPicker = false; window.__demoDismissPicker()")
@@ -717,11 +719,14 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 pages[0].wait("!document.hidden && innerWidth >= 300", timeout=8)
                 pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
             print('Playback verification uses the visible pane and the exact generated fixture.', flush=True)
+            # The generated track checks transport, independently of Windows application-audio capture.
+            pages[0].evaluate("document.querySelector('#sound').value = 'system'")
             preview_start = time.monotonic()
             start_fixture_capture()
         test_audio = not preview and (ROOT / 'build' / 'audio-demo-mode').exists()
         if not preview:
-            pages[0].evaluate(f"document.querySelector('#sound').checked = {str(test_audio).lower()}")
+            audio_mode = 'system' if test_audio else 'off'
+            pages[0].evaluate(f"document.querySelector('#sound').value = {json.dumps(audio_mode)}")
             pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
         pages[0].wait("!document.querySelector('#preview-section').hidden", timeout=25)
         if preview:
@@ -777,7 +782,11 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             print(f'PREVIEW VISIBLE after {preview_seconds:.2f}s; FIRST WATCH FRAME after {watch_seconds:.2f}s', flush=True)
             assert pages[0].evaluate("window.__demoSurface === 'window'")
             assert pages[0].evaluate("""window.__demoCaptureOptions.audio && window.__demoCaptureOptions.systemAudio === 'include' &&
-                window.__demoCaptureOptions.windowAudio === 'window'""")
+                window.__demoCaptureOptions.windowAudio === 'system'""")
+            pages[1].evaluate("""window.__demoWatchedStream = document.querySelector('#remote').srcObject;
+                window.mumbleRequestScreenShare();""")
+            assert pages[1].evaluate("""document.querySelector('#remote').srcObject === window.__demoWatchedStream &&
+                document.querySelector('#status').textContent.includes('one live share at a time')""")
             assert USER32.GetWindowLongW(source_window, -16) & 0x00C40000, 'Initial fixture should have a window frame'
             framed_pixels = check_capture_edges(pages[1], source_window)
             assert 1800 <= framed_pixels['width'] <= 1920 and 1000 <= framed_pixels['height'] <= 1080, framed_pixels

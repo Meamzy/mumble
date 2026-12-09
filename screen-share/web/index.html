@@ -18,7 +18,13 @@
       Share screen
     </button>
     <button id="stop" hidden><span class="stop-icon" aria-hidden="true"></span>Stop sharing</button>
-    <label class="check"><input type="checkbox" id="sound" checked aria-describedby="audio-note">Share audio</label>
+    <label class="audio-mode">Audio
+      <select id="sound" aria-describedby="audio-note">
+        <option value="application" selected>Application audio</option>
+        <option value="system">System audio</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
     <div class="video-limits" role="group" aria-label="Video limits">
       <label for="resolution">Resolution</label>
       <select id="resolution" title="Maximum video size. The source keeps its aspect ratio.">
@@ -34,7 +40,7 @@
       <option value="dark">Dark</option><option value="lite">Lite</option><option value="system">System</option>
     </select>
   </div>
-  <p id="audio-note" class="audio-note" hidden>If the picker offers audio, turn it on there. System audio includes Mumble and other apps.</p>
+  <p id="audio-note" class="audio-note" hidden>Choose a window and enable application audio in the picker.</p>
   <main>
     <aside class="channel-pane" aria-labelledby="channel-title">
       <div class="pane-title"><h1 id="channel-title">Channel</h1><span id="peer-count"></span></div>

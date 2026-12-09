@@ -2,6 +2,30 @@ const RECT_TOLERANCE = 2;
 const GEOMETRY_STALL_MS = 500;
 const WIDTH_LIMITS = new Map([[480, 854], [720, 1280], [1080, 1920], [1440, 2560]]);
 const FPS_LIMITS = new Set([24, 30, 60]);
+const AUDIO_SOURCE = new Map([['Application Audio', 'application'], ['System Audio', 'system'], ['Tab audio', 'tab']]);
+
+export function captureAudioOptions(mode) {
+  return {
+    audio: mode === 'application' || mode === 'system',
+    systemAudio: mode === 'system' ? 'include' : 'exclude',
+    windowAudio: mode === 'application' ? 'window' : mode === 'system' ? 'system' : 'exclude'
+  };
+}
+
+export function selectCaptureAudio(tracks, displaySurface, mode) {
+  const sources = tracks.map(track => ({ track, scope: AUDIO_SOURCE.get(track.label) ?? 'unknown' }));
+  // WebView2 can return system loopback for a window even when window audio was requested.
+  const selected = sources.find(({ track, scope }) => track.readyState === 'live' &&
+    (mode === 'system' || (mode === 'application' && displaySurface === 'window' && scope === 'application')));
+  for (const { track } of sources) {
+    if (track !== selected?.track) track.stop();
+  }
+  return {
+    track: selected?.track ?? null,
+    returned: sources.map(({ scope }) => scope),
+    published: selected?.scope ?? 'none'
+  };
+}
 
 export function screenShareSize(width, height, maxHeight) {
   const maxWidth = WIDTH_LIMITS.get(maxHeight);
