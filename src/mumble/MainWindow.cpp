@@ -676,6 +676,10 @@ void MainWindow::closeEvent(QCloseEvent *e) {
 
 	sh.reset();
 
+#ifdef Q_OS_WIN
+	setScreenSharePaneVisible(false);
+#endif
+
 	storeState(Global::get().s.bMinimalView);
 
 	if (Global::get().talkingUI && Global::get().talkingUI->isVisible()) {
@@ -1437,6 +1441,9 @@ void MainWindow::storeState(const bool minimalView) {
 }
 
 void MainWindow::setupView(bool toggle_minimize) {
+#ifdef Q_OS_WIN
+	restoreScreenShareChatDocks();
+#endif
 	bool showit = !Global::get().s.bMinimalView;
 
 	switch (Global::get().s.wlWindowLayout) {
@@ -1561,6 +1568,10 @@ void MainWindow::setupView(bool toggle_minimize) {
 		qaTransmitMode->setVisible(false);
 		qaTransmitModeSeparator->setVisible(false);
 	}
+
+#ifdef Q_OS_WIN
+	if (screenShareHost && !screenShareHost->isHidden()) hideScreenShareChatDocks();
+#endif
 
 	show();
 	activateWindow();

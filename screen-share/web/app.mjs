@@ -190,7 +190,15 @@ const russian = {
   "The server refused this share. Check the channel, viewer count and media port.": "Сервер отклонил трансляцию. Проверьте канал, число зрителей и медиапорт.",
   "Screen sharing is disabled or its server media endpoint is invalid.": "Трансляции отключены или медиаадрес сервера настроен неправильно.",
   "You need permission to speak in this channel to share your screen.": "Чтобы поделиться экраном, нужно право говорить в этом канале.",
-  "Enable window audio in the capture picker.": "Включите звук выбранного окна в диалоге захвата."
+  "Video limits": "Параметры видео",
+  "Resolution": "Разрешение",
+  "Frame rate": "Частота кадров",
+  "Maximum video size. The source keeps its aspect ratio.": "Максимальный размер видео. Пропорции источника сохраняются.",
+  "Maximum frames per second. The actual frame rate may be lower.": "Максимальная частота кадров. Фактическая частота может быть ниже.",
+  "24 fps": "24 кадр/с",
+  "30 fps": "30 кадр/с",
+  "60 fps": "60 кадр/с",
+  "If the picker offers audio, turn it on there. System audio includes Mumble and other apps.": "Если в окне выбора есть переключатель звука, включите его. При передаче системного звука слышны Mumble и другие приложения."
 };
 
 const $ = id => document.getElementById(id);
@@ -246,7 +254,10 @@ let lastConnection = null;
 let relayPublisher = null;
 const relayRequests = new Map();
 const geometryRequests = new Map();
+const senderUpdates = new WeakMap();
+const capturePreferencesKey = 'mumble-screenshare.capture';
 let captureSource = null;
+let displayTrack = null;
 let preparedVideo = null;
 let lastLiveUsers = '';
 let statusMessage = $('status').textContent;
@@ -269,6 +280,58 @@ function watchStatus(text, media = null) {
 }
 const report = e => status(e.message || String(e));
 const post = message => bridge?.postMessage(message);
+function presentScreenShare(visible) {
+  if (context.nativePane) post({ type: 'paneVisibility', epoch: context.epoch, visible });
+}
+function captureLimits() {
+  const height = Number($('resolution').value);
+  const fps = Number($('framerate').value);
+  return {
+    height: [480, 720, 1080, 1440].includes(height) ? height : 1080,
+    fps: [24, 30, 60].includes(fps) ? fps : 30
+  };
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(capturePreferencesKey));
+  if ([480, 720, 1080, 1440].includes(saved?.height)) $('resolution').value = String(saved.height);
+  if ([24, 30, 60].includes(saved?.fps)) $('framerate').value = String(saved.fps);
+  if (typeof saved?.audio === 'boolean') $('sound').checked = saved.audio;
+} catch { /* The built-in defaults work without stored preferences. */ }
+function persistCapturePreferences() {
+  try { localStorage.setItem(capturePreferencesKey, JSON.stringify({ ...captureLimits(), audio: $('sound').checked })); }
+  catch { /* An optional preference. */ }
+}
+function configureVideoSender(sender, relay) {
+  const last = senderUpdates.get(sender) ?? Promise.resolve();
+  const update = last.then(async () => {
+    if (sender.track?.readyState !== 'live') return;
+    const parameters = sender.getParameters();
+    if (!parameters.encodings?.length) return;
+    const { height, fps } = captureLimits();
+    Object.assign(parameters.encodings[0], videoEncoding(height, relay, fps));
+    if (relay) parameters.degradationPreference = 'maintain-resolution';
+    await sender.setParameters(parameters);
+  }).catch(() => { /* The peer may have closed while its settings were queued. */ });
+  senderUpdates.set(sender, update);
+}
+function configureVideoSource(track) {
+  const { height, fps } = captureLimits();
+  const constraints = { frameRate: { ideal: fps, max: fps } };
+  if (!preparedVideo) {
+    constraints.width = { max: Math.round(height * 8 / 9) * 2 };
+    constraints.height = { max: height };
+  }
+  void track.applyConstraints(constraints).catch(() => { /* The prepared video and sender still enforce the cap. */ });
+}
+function updateCaptureLimits() {
+  persistCapturePreferences();
+  preparedVideo?.setLimits(captureLimits());
+  if (displayTrack) configureVideoSource(displayTrack);
+  const peers = relayPublisher ? [relayPublisher] : [...outgoing.values()].map(viewer => viewer.pc);
+  for (const pc of peers) for (const sender of pc.getSenders()) {
+    if (sender.track?.kind === 'video') configureVideoSender(sender, pc === relayPublisher);
+  }
+}
 const signaler = new Signaler({
   acceptMessages: () => !context.serverRelay,
   transmit: (recipient, packet) => post({ type: 'signal', epoch: context.epoch, recipient, packet }),
@@ -327,7 +390,7 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.5', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.6', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
@@ -379,13 +442,10 @@ function render() {
   $('share').disabled = !context.connected || !!stream || capturePending;
   $('share').hidden = !!stream;
   $('stop').hidden = !stream;
-  $('quality').disabled = !!stream || capturePending;
-  $('capture-source').disabled = !!stream || capturePending;
+  $('resolution').disabled = capturePending && !stream;
+  $('framerate').disabled = capturePending && !stream;
   $('sound').disabled = !!stream || capturePending;
   $('audio-note').hidden = !$('sound').checked || !!stream || capturePending;
-  $('audio-note').textContent = t($('capture-source').value === 'window'
-    ? 'Enable window audio in the capture picker.'
-    : 'Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.');
   $('preview-section').hidden = !stream;
   const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
   $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
@@ -503,6 +563,7 @@ function stopLocal(announce = true) {
   shareSourceState = '';
   const previous = stream; stream = null;
   const source = captureSource; captureSource = null;
+  displayTrack = null;
   preparedVideo?.close();
   preparedVideo = null;
   if (relayPublisher) {
@@ -517,9 +578,10 @@ function stopLocal(announce = true) {
     if (announce) void send(id, { type: 'bye', session });
   }
   if (session && announce && context.connected) signaler.announce('');
+  if (previous && !watching) presentScreenShare(false);
   render();
 }
-function unwatch(notify = true) {
+function unwatch(notify = true, hidePane = true) {
   const previous = watching; watching = null;
   if (previous) {
     lastConnection = { phase: previous.phase, media: previous.media, requestAcknowledged: previous.requestAcknowledged,
@@ -528,6 +590,7 @@ function unwatch(notify = true) {
     clearTimeout(previous.timeout); previous.pc?.close();
     if (notify && previous.relay) stopRelay();
     else if (notify) void send(previous.peer, { type: 'leave', session: previous.session });
+    if (hidePane && !stream) presentScreenShare(false);
   }
   player.clear(); render();
 }
@@ -593,21 +656,21 @@ async function startShare() {
   capturePending = true;
   render();
   try {
-    const height = Number($('quality').value);
+    const { height, fps } = captureLimits();
     const requestAudio = $('sound').checked;
-    const displaySurface = $('capture-source').value;
     // Must run in this click handler: display capture requires transient activation.
     const captured = await navigator.mediaDevices.getDisplayMedia({
-      video: { displaySurface, frameRate: { ideal: 30, max: 30 } },
+      video: { displaySurface: 'window', frameRate: { ideal: fps, max: fps } },
       audio: requestAudio,
-      systemAudio: requestAudio && displaySurface === 'monitor' ? 'include' : 'exclude',
-      windowAudio: requestAudio && displaySurface === 'window' ? 'window' : 'exclude',
+      systemAudio: requestAudio ? 'include' : 'exclude',
+      windowAudio: requestAudio ? 'window' : 'exclude',
       selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude'
     });
     if (attempt.signal.aborted) { captured.getTracks().forEach(t => t.stop()); return; }
     captureSource = captured;
     const sourceVideo = captured.getVideoTracks().find(track => track.readyState === 'live');
     if (!sourceVideo) throw new Error('The selected source did not provide live video.');
+    displayTrack = sourceVideo;
     sourceVideo.addEventListener('ended', () => {
       if (captureSource === captured) { stopLocal(); status('Screen sharing stopped.'); }
     }, { signal: attempt.signal });
@@ -619,11 +682,12 @@ async function startShare() {
     if (context.nativePane) {
       const prepared = await prepareVideo(sourceVideo, {
         getWindowGeometry: label => getWindowGeometry(label, attempt.signal), signal: attempt.signal,
-        minimum: height, onSourceState
+        height, fps, onSourceState
       });
       if (attempt.signal.aborted) { prepared.close(); return; }
       preparedVideo = prepared;
     } else {
+      configureVideoSource(sourceVideo);
       const captureStateChanged = () => onSourceState(sourceVideo.muted ? 'unavailable' : '');
       sourceVideo.addEventListener('mute', captureStateChanged, { signal: attempt.signal });
       sourceVideo.addEventListener('unmute', captureStateChanged, { signal: attempt.signal });
@@ -633,7 +697,7 @@ async function startShare() {
     stream = new MediaStream([video, ...captured.getAudioTracks()]);
     if (context.serverRelay && watching) unwatch();
     shareSession = token();
-    video.contentHint = displaySurface === 'monitor' ? 'motion' : 'detail';
+    video.contentHint = sourceVideo.getSettings().displaySurface === 'monitor' ? 'motion' : 'detail';
     if (video !== sourceVideo) video.addEventListener('ended', () => {
       if (captureSource === captured) { stopLocal(); status('The capture stopped producing video.'); }
     }, { signal: attempt.signal });
@@ -641,15 +705,14 @@ async function startShare() {
       if (captureSource === captured) { captureAudioState(); status('Audio capture ended. Video is still sharing.'); }
     });
     $('preview').srcObject = stream;
+    presentScreenShare(true);
     render();
     if (context.serverRelay) {
       status('Connecting to the server relay…');
       const pc = new RTCPeerConnection({ iceServers: [] });
       relayPublisher = pc;
-      const { sender } = relayMedia(pc, video, 'sendonly', 'video', 'video/vp8', [videoEncoding(height, true)]);
-      const parameters = sender.getParameters();
-      parameters.degradationPreference = 'maintain-resolution';
-      void sender.setParameters(parameters).catch(() => {});
+      const { sender } = relayMedia(pc, video, 'sendonly', 'video', 'video/vp8', [videoEncoding(height, true, fps)]);
+      configureVideoSender(sender, true);
       const audio = captured.getAudioTracks()[0];
       if (audio) relayMedia(pc, audio, 'sendonly', 'audio', 'audio/opus');
       monitorRelay(pc, attempt.signal, {
@@ -668,6 +731,7 @@ async function startShare() {
         }
       });
       await negotiateRelay(pc, attempt.signal, 'publish');
+      configureVideoSender(sender, true);
       return;
     }
     announceShare();
@@ -699,11 +763,12 @@ function receiveTracks(entry) {
 
 async function watch(peer, session) {
   if (!context.peers.some(p => p.id === peer) || !isToken(session)) return;
-  unwatch();
+  unwatch(true, false);
   if (context.serverRelay && stream) { status('Stop sharing before watching another screen.'); return; }
   const entry = { peer, session, lifetime: new AbortController(), pc: null, timeout: null, audioEnergy: 0, audioDuration: 0,
     requestAcknowledged: false, answerAcknowledged: false, phase: 'Sending screen request…' };
   watching = entry;
+  presentScreenShare(true);
   $('watch-title').textContent = context.peers.find(p => p.id === peer)?.name || t('Watching');
   connectionPhase(entry, 'Sending screen request…');
   render();
@@ -770,8 +835,9 @@ async function handleSignal(peer, message) {
       render();
     });
     try {
+      const { height, fps } = captureLimits();
       for (const track of stream.getTracks()) pc.addTransceiver(track, { direction: 'sendonly', streams: [stream],
-        sendEncodings: track.kind === 'video' ? [videoEncoding(track.getSettings().height, false)] : undefined });
+        sendEncodings: track.kind === 'video' ? [videoEncoding(height, false, fps)] : undefined });
       entry.phase = 'Gathering network addresses';
       const sdp = await createDescription(pc, true, { progress: text => { entry.note = text; } });
       if (outgoing.get(peer) === entry && shareSession === session) {
@@ -826,9 +892,12 @@ async function handleSignal(peer, message) {
 
 function updateContext(next) {
   const changed = next.epoch !== context.epoch;
+  const closePreviousPane = changed && (stream || watching);
   if (changed) stopAll();
   const oldPeers = new Set(context.peers.map(p => p.id));
   context = next;
+  if (closePreviousPane) presentScreenShare(false);
+  if (changed && context.nativePane) post({ type: 'paneReady', epoch: context.epoch });
   applyLocale(next.locale);
   applyTheme();
   for (const id of oldPeers) if (!context.peers.some(p => p.id === id)) {
@@ -870,10 +939,16 @@ bridge?.addEventListener('message', event => {
   }
 });
 $('share').addEventListener('click', () => void startShare());
+// WebView invokes this fixed entry point for the native toolbar click.
+if (bridge) Object.defineProperty(window, 'mumbleRequestScreenShare', { value: () => {
+  if (stream || watching) presentScreenShare(true);
+  else void startShare();
+} });
 $('stop').addEventListener('click', () => { stopLocal(); status('Screen sharing stopped.'); });
 $('unwatch').addEventListener('click', () => { unwatch(); status(stream ? 'Sharing your screen.' : 'Ready.'); });
-$('sound').addEventListener('change', render);
-$('capture-source').addEventListener('change', render);
+$('sound').addEventListener('change', () => { persistCapturePreferences(); render(); });
+$('resolution').addEventListener('change', updateCaptureLimits);
+$('framerate').addEventListener('change', updateCaptureLimits);
 function renderFill() {
   const fill = $('watch-section').classList.contains('fill-video');
   $('fill').setAttribute('aria-pressed', String(fill));

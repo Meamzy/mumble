@@ -69,8 +69,9 @@ export function monitorRelay(pc, signal, { connected, interrupted, failed }, { s
   }, { signal });
 }
 
-export function videoEncoding(height, relay) {
-  return { maxBitrate: relay && height > 720 ? 4500000 : 2500000, maxFramerate: 30 };
+export function videoEncoding(height, relay, fps = 30) {
+  const baseline = height <= 480 ? 1500000 : !relay || height <= 720 ? 2500000 : height <= 1080 ? 4500000 : 6000000;
+  return { maxBitrate: Math.min(8000000, baseline * (fps === 60 ? 1.5 : 1)), maxFramerate: fps };
 }
 
 export function receivedVideo(stat, previous) {

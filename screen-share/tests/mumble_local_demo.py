@@ -258,7 +258,8 @@ def verify_russian_client(package, work, port, digest, launch):
         page.wait("document.documentElement.lang === 'ru' && !document.querySelector('#share').disabled")
         for selector, expected in {
             '#share': 'Поделиться экраном',
-            '#capture-source option[value=window]': 'Окно',
+            'label[for=resolution]': 'Разрешение',
+            'label[for=framerate]': 'Частота кадров',
         }.items():
             assert page.evaluate(f'document.querySelector({json.dumps(selector)}).textContent.trim()') == expected
         assert page.evaluate("document.querySelector('#fullscreen').getAttribute('aria-label')") == 'Во весь экран'
@@ -547,10 +548,10 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         if preview:
             preview_start = time.monotonic()
             source_window = capture_source_window(source.pid)
-            USER32.PostMessageW(docked_panel(clients[0][0].pid), 0x8000 + 5, 1, 0)
-            pages[0].wait("!document.hidden && innerWidth >= 300", timeout=8)
-            preview_seconds = time.monotonic() - preview_start
+            alice_panel = docked_panel(clients[0][0].pid)
+            assert not USER32.IsWindowVisible(alice_panel), 'The native pane should start hidden'
             pages[0].evaluate("""(() => {
+                window.__demoCancelPicker = true;
                 const Processor = window.MediaStreamTrackProcessor;
                 const cadence = window.__captureCadence = { frames: 0, gaps: 0 };
                 window.MediaStreamTrackProcessor = class extends Processor {
@@ -577,7 +578,13 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 };
                 const original = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
                 navigator.mediaDevices.getDisplayMedia = async options => {
-                    window.__demoCaptureOptions = { systemAudio: options.systemAudio, windowAudio: options.windowAudio };
+                    window.__demoCaptureOptions = { audio: options.audio, systemAudio: options.systemAudio,
+                        windowAudio: options.windowAudio, activation: navigator.userActivation.isActive };
+                    if (window.__demoCancelPicker) {
+                        await new Promise((_, reject) => {
+                            window.__demoDismissPicker = () => reject(new DOMException('Picker dismissed.', 'NotAllowedError'));
+                        });
+                    }
                     const audio = new AudioContext();
                     const display = await original({ ...options, audio: false });
                     window.__demoSurface = display.getVideoTracks()[0].getSettings().displaySurface;
@@ -617,16 +624,34 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                     return display;
                 };
             })()""")
-            default_quality = int(pages[0].evaluate("document.querySelector('#quality').value"))
-            assert default_quality >= 1080, 'New sharing sessions should default to at least 1080p'
+            default_limits = pages[0].evaluate("""({
+                height: Number(document.querySelector('#resolution').value),
+                fps: Number(document.querySelector('#framerate').value),
+                audio: document.querySelector('#sound').checked
+            })""")
+            assert default_limits == {'height': 1080, 'fps': 30, 'audio': True}, default_limits
+            native_user_labels(clients[0][0].pid, click_toolbar=True)
+            pages[0].wait("typeof window.__demoDismissPicker === 'function'", timeout=10)
+            assert pages[0].evaluate("window.__demoCaptureOptions.activation")
+            assert not USER32.IsWindowVisible(alice_panel), 'The picker must open before the split'
+            pages[0].evaluate("window.__demoCancelPicker = false; window.__demoDismissPicker()")
+            pages[0].wait("!document.querySelector('#share').disabled")
+            assert not USER32.IsWindowVisible(alice_panel) and pages[0].evaluate("!document.querySelector('#preview').srcObject")
+            print('PASS: native Share Screen requests capture with a gesture and cancellation leaves the split closed', flush=True)
+            preview_start = time.monotonic()
+            native_user_labels(clients[0][0].pid, click_toolbar=True)
         test_audio = not preview and (ROOT / 'build' / 'audio-demo-mode').exists()
-        if test_audio or preview: pages[0].evaluate("document.querySelector('#sound').click()", gesture=True)
-        pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
+        if not preview:
+            pages[0].evaluate(f"document.querySelector('#sound').checked = {str(test_audio).lower()}")
+            pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
         pages[0].wait("!document.querySelector('#preview-section').hidden", timeout=25)
         if preview:
+            pages[0].wait("!document.hidden && innerWidth >= 300", timeout=8)
+            assert USER32.IsWindowVisible(alice_panel), 'Selection should reveal the native pane'
+            preview_seconds = time.monotonic() - preview_start
             assert pages[0].evaluate("""document.documentElement.classList.contains('sharing') &&
                 document.querySelector('#audio-note').hidden &&
-                getComputedStyle(document.querySelector('#quality')).display === 'none' &&
+                !document.querySelector('#resolution').disabled && !document.querySelector('#framerate').disabled &&
                 !document.querySelector('#stop').hidden""")
         native_audio_tracks = pages[0].evaluate("document.querySelector('#preview').srcObject.getAudioTracks().length")
         generated_audio = False
@@ -672,10 +697,11 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             watch_seconds = time.monotonic() - watch_start
             print(f'PREVIEW VISIBLE after {preview_seconds:.2f}s; FIRST WATCH FRAME after {watch_seconds:.2f}s', flush=True)
             assert pages[0].evaluate("window.__demoSurface === 'window'")
-            assert pages[0].evaluate("window.__demoCaptureOptions.systemAudio === 'exclude' && window.__demoCaptureOptions.windowAudio === 'window'")
+            assert pages[0].evaluate("""window.__demoCaptureOptions.audio && window.__demoCaptureOptions.systemAudio === 'include' &&
+                window.__demoCaptureOptions.windowAudio === 'window'""")
             assert USER32.GetWindowLongW(source_window, -16) & 0x00C40000, 'Initial fixture should have a window frame'
             framed_pixels = check_capture_edges(pages[1], source_window)
-            assert framed_pixels['width'] >= 1920 and framed_pixels['height'] >= 1080, framed_pixels
+            assert 1800 <= framed_pixels['width'] <= 1920 and 1000 <= framed_pixels['height'] <= 1080, framed_pixels
             print('PASS: all client edges reach the decoded frame and the title bar is gone', flush=True)
         assert pages[1].evaluate("!document.querySelector('#remote').controls")
         if generated_audio:
@@ -791,6 +817,23 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             native_user_labels(clients[1][0].pid, click_toolbar=True)
             bob.wait("!document.hidden && document.querySelector('#remote').videoWidth > 0", timeout=8)
             print('PASS: the toolbar button hides and reopens the split with the live stream', flush=True)
+            for height, fps in ((480, 24), (1080, 30)):
+                pages[0].evaluate(f"""(() => {{
+                    const resolution = document.querySelector('#resolution');
+                    const framerate = document.querySelector('#framerate');
+                    resolution.value = '{height}';
+                    framerate.value = '{fps}';
+                    resolution.dispatchEvent(new Event('change'));
+                }})()""")
+                pages[0].wait(f"""window.__demoPCs[0].getSenders().some(sender =>
+                    sender.track?.kind === 'video' && sender.getParameters().encodings[0]?.maxFramerate === {fps})""")
+                bob.wait(f"""(() => {{
+                    const video = document.querySelector('#remote');
+                    return video.videoHeight > {height - 20} && video.videoHeight <= {height}
+                        && video.videoWidth <= {round(height * 8 / 9) * 2};
+                }})()""")
+            assert bob.evaluate("window.__demoPCs.length === 1 && window.__demoPCs[0].connectionState === 'connected'")
+            print('PASS: changing the resolution and FPS caps updates the live stream without reconnecting', flush=True)
             pages[0].evaluate('window.__demoMusic()')
             bob.wait("window.__demoAudioPeak() > 0.005")
             single_playback = measure_playback(pages[0], [('Bob', bob)], seconds=10)
@@ -822,7 +865,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             (work / 'playback.json').write_text(json.dumps(playback_timing, indent=2))
             playback = playback_timing['viewers']
             print(f'PLAYBACK WITH {len(viewers)} SIMULTANEOUS VIEWERS: {playback_timing}', flush=True)
-            assert all(sample['resolution'][0] >= 1920 and sample['resolution'][1] >= 1080
+            assert all(1800 <= sample['resolution'][0] <= 1920 and 1000 <= sample['resolution'][1] <= 1080
                        and sample['decodedFps'] >= 15 and sample['freezes'] <= 1 for sample in playback), playback
             for page in pages[2:]:
                 page.evaluate("document.querySelector('#unwatch').click()", gesture=True)
@@ -876,9 +919,11 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             print('PASS: Mumble survived a WebView renderer crash and reopened the pane while Bob kept watching', flush=True)
             pages[0].evaluate("document.querySelector('#stop').click()", gesture=True)
             bob.wait("document.querySelector('#watch-section').hidden")
+            pages[0].wait("document.hidden && document.querySelector('#preview-section').hidden")
+            assert not USER32.IsWindowVisible(docked_panel(clients[0][0].pid)), 'Stopping should close the share split'
             USER32.PostMessageW(source_window, 0x8000 + 21, 1, 0)
             source_bounds = wait_for_fullscreen_source(source_window)
-            pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
+            native_user_labels(clients[0][0].pid, click_toolbar=True)
             pages[0].wait("!document.querySelector('#preview-section').hidden", timeout=25)
             assert pages[0].evaluate("window.__demoSurface === 'window'")
             bob.wait("""(() => {
@@ -889,7 +934,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             USER32.PostMessageW(docked_panel(clients[1][0].pid), 0x8000 + 6, publisher, 0)
             bob.wait("document.querySelector('#remote').videoWidth >= 640 && document.querySelector('#remote').currentTime > 0")
             fullscreen_pixels = check_capture_edges(bob, source_window, fullscreen=True)
-            assert fullscreen_pixels['width'] >= 1920 and fullscreen_pixels['height'] >= 1080, fullscreen_pixels
+            assert 1800 <= fullscreen_pixels['width'] <= 1920 and 1000 <= fullscreen_pixels['height'] <= 1080, fullscreen_pixels
             USER32.PostMessageW(source_window, 0x8000 + 22, 0, 0)
             bob.wait(f"Math.max(...(({CAPTURE_EDGES})?.top ?? [255])) < 120", timeout=8)
             pages[0].evaluate('window.__demoMusic()')
@@ -902,7 +947,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             bob.wait("!document.documentElement.classList.contains('host-fullscreen')")
             (work / 'capture-edges.json').write_text(json.dumps({
                 'framedWindow': framed_pixels, 'fullscreenWindow': fullscreen_pixels,
-                'fullscreenSourceBounds': source_bounds, 'defaultQuality': default_quality,
+                'fullscreenSourceBounds': source_bounds, 'defaultCaptureLimits': default_limits,
             }, indent=2))
             print('PASS: a new share of an already-fullscreen window keeps all four content edges', flush=True)
         else:
@@ -950,6 +995,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                                                      'serverOnlyIceTested': preview,
                                                      'framedWindowChromeRemoved': preview, 'fullscreenWindowCaptured': preview,
                                                      'coveredWindowCaptured': preview, 'minimizedWindowHeldFrame': preview,
+                                                     'pickerBeforePane': preview, 'liveCaptureLimits': preview, 'paneClosedOnStop': preview,
                                                      'audioRequested': test_audio or preview, 'nativeAudioCaptured': bool(native_audio_tracks) and not generated_audio,
                                                      'generatedTestAudio': generated_audio, 'decodedAudioReceived': audio_received}))
         print(f'LIVE DEMO OPEN. Connect: mumble://Preview@127.0.0.1:{port}/\nARTIFACTS: {work}\nTo stop, create: {work / "stop-demo"}', flush=True)

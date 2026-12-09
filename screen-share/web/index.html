@@ -14,21 +14,23 @@
       Share screen
     </button>
     <button id="stop" hidden><span class="stop-icon" aria-hidden="true"></span>Stop sharing</button>
-    <span class="toolbar-separator" aria-hidden="true"></span>
-    <label class="quality-label" for="quality">Quality:</label>
-    <select id="quality" title="Requested resolution and frame rate">
-      <option value="1080" selected>1080p · 30 fps</option>
-    </select>
-    <select id="capture-source" aria-label="Capture source" title="For a fullscreen game, select the display it runs on">
-      <option value="window">Window</option>
-      <option value="monitor">Fullscreen game</option>
-    </select>
-    <label class="check" title="Request audio from the source you choose in the capture picker."><input type="checkbox" id="sound">Share audio</label>
+    <label class="check"><input type="checkbox" id="sound" checked aria-describedby="audio-note">Share audio</label>
+    <div class="video-limits" role="group" aria-label="Video limits">
+      <label for="resolution">Resolution</label>
+      <select id="resolution" title="Maximum video size. The source keeps its aspect ratio.">
+        <option value="480">480p</option><option value="720">720p</option>
+        <option value="1080" selected>1080p</option><option value="1440">1440p</option>
+      </select>
+      <label for="framerate">Frame rate</label>
+      <select id="framerate" title="Maximum frames per second. The actual frame rate may be lower.">
+        <option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
+      </select>
+    </div>
     <select id="theme" class="theme-select" aria-label="Color theme" title="Match your Mumble theme">
       <option value="dark">Dark</option><option value="lite">Lite</option><option value="system">System</option>
     </select>
   </div>
-  <p id="audio-note" class="audio-note" hidden>Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.</p>
+  <p id="audio-note" class="audio-note">If the picker offers audio, turn it on there. System audio includes Mumble and other apps.</p>
   <main>
     <aside class="channel-pane" aria-labelledby="channel-title">
       <div class="pane-title"><h1 id="channel-title">Channel</h1><span id="peer-count"></span></div>

@@ -20,8 +20,10 @@
 #include <QWidget>
 #include <windows.h>
 
+extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareFullscreenV1(BOOL enabled);
+extern "C" void __cdecl mumble_screenShareRequestShareV1();
+
 namespace {
-constexpr UINT ShowScreenShare = WM_APP + 5;
 constexpr UINT WatchScreenShare = WM_APP + 6;
 constexpr UINT LayoutScreenShare = WM_APP + 7;
 
@@ -64,12 +66,62 @@ QSet<unsigned> screenSharingUsers;
 QPointer<QAction> screenShareAction;
 QPointer<MainWindow> screenShareWindow;
 QPointer<QSplitter> screenShareSplit;
+struct ChatDockLayout {
+    QPointer<QDockWidget> dock;
+    QSize size;
+};
+QList<ChatDockLayout> hiddenChatDocks;
 QList<QPointer<QWidget>> hiddenInFullscreen;
 QList<int> previousSplitSizes;
 Qt::WindowStates previousWindowState;
 LONG_PTR previousWindowStyle = 0;
 bool screenShareFullscreen = false;
 QByteArray screenShareLocale;
+
+void hideScreenShareChatDocks() {
+    if (!screenShareWindow || !hiddenChatDocks.isEmpty()) return;
+    for (auto *dock : {screenShareWindow->qdwLog, screenShareWindow->qdwChat}) {
+        if (dock->isHidden()) continue;
+        hiddenChatDocks.append(ChatDockLayout{dock, dock->size()});
+    }
+    for (const auto &layout : hiddenChatDocks) if (layout.dock) layout.dock->hide();
+}
+
+void restoreScreenShareChatDocks() {
+    if (!screenShareWindow || hiddenChatDocks.isEmpty()) return;
+    QList<ChatDockLayout> previous;
+    previous.swap(hiddenChatDocks);
+    QList<QDockWidget *> docked;
+    QList<int> widths;
+    QList<int> heights;
+    for (const auto &layout : previous) {
+        if (!layout.dock) continue;
+        layout.dock->show();
+        if (!layout.dock->isFloating() && !layout.size.isEmpty()) {
+            docked.append(layout.dock);
+            widths.append(layout.size.width());
+            heights.append(layout.size.height());
+        }
+    }
+    if (!docked.isEmpty()) {
+        screenShareWindow->resizeDocks(docked, widths, Qt::Horizontal);
+        screenShareWindow->resizeDocks(docked, heights, Qt::Vertical);
+    }
+}
+
+bool setScreenSharePaneVisible(bool visible) {
+    if (!screenShareHost) return false;
+    if (visible) {
+        hideScreenShareChatDocks();
+        screenShareHost->show();
+    } else {
+        if (screenShareFullscreen) mumble_screenShareFullscreenV1(FALSE);
+        screenShareHost->hide();
+        restoreScreenShareChatDocks();
+    }
+    if (screenShareAction) screenShareAction->setChecked(visible);
+    return true;
+}
 }
 
 QIcon screenShareIcon(const QColor &color) {
@@ -128,19 +180,20 @@ void addScreenSharePane(MainWindow *window) {
     action->setCheckable(true);
     action->setToolTip(MainWindow::tr("Show or hide screen sharing"));
     window->qtIconToolbar->addAction(action);
-    QObject::connect(action, &QAction::triggered, host, [host] {
-        if (host->isHidden()) {
-            host->show();
-            if (const auto panel = host->panel()) PostMessageW(panel, ShowScreenShare, TRUE, 0);
-        } else {
-            host->hide();
+    QObject::connect(action, &QAction::triggered, host, [host, action] {
+        if (!host->isHidden()) {
+            setScreenSharePaneVisible(false);
+            return;
         }
+        action->setChecked(false);
+        mumble_screenShareRequestShareV1();
     });
     QObject::connect(host, &QObject::destroyed, window, [] {
         screenShareHost = nullptr;
         screenShareModel = nullptr;
         screenSharingUsers.clear();
         screenShareAction = nullptr;
+        hiddenChatDocks.clear();
         hiddenInFullscreen.clear();
         screenShareFullscreen = false;
     });
@@ -166,11 +219,12 @@ extern "C" __declspec(dllexport) const char *__cdecl mumble_screenShareLocaleV1(
 
 extern "C" __declspec(dllexport) HWND __cdecl mumble_screenShareHostV1(BOOL reveal) {
     if (!screenShareHost) return nullptr;
-    if (reveal) {
-        screenShareHost->show();
-        if (screenShareAction) screenShareAction->setChecked(true);
-    }
+    if (reveal) setScreenSharePaneVisible(true);
     return reinterpret_cast<HWND>(screenShareHost->winId());
+}
+
+extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareSetPaneVisibleV1(BOOL visible) {
+    return setScreenSharePaneVisible(visible != FALSE) ? TRUE : FALSE;
 }
 
 extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareFullscreenV1(BOOL enabled) {

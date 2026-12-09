@@ -1,15 +1,16 @@
-const MAX_OUTPUT_EDGE = 4096;
 const RECT_TOLERANCE = 2;
+const WIDTH_LIMITS = new Map([[480, 854], [720, 1280], [1080, 1920], [1440, 2560]]);
+const FPS_LIMITS = new Set([24, 30, 60]);
 
-function outputSize(width, height, minimum) {
-  const longEdge = Math.ceil(minimum * 16 / 9 / 2) * 2;
-  const scale = Math.max(longEdge / width, minimum / height);
-  const even = value => Math.max(2, 2 * Math.round(value / 2));
-  const result = [even(width * scale), even(height * scale)];
-  if (Math.max(...result) > MAX_OUTPUT_EDGE) {
-    throw new Error('This source is too wide or tall for the required video size. Choose a window or display with a less extreme aspect ratio.');
+export function screenShareSize(width, height, maxHeight) {
+  const maxWidth = WIDTH_LIMITS.get(maxHeight);
+  if (!maxWidth || !Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) {
+    throw new RangeError('Invalid capture size.');
   }
-  return result;
+  const even = value => Math.max(2, 2 * Math.floor(value / 2));
+  if (width <= maxWidth && height <= maxHeight) return [even(width), even(height)];
+  if (width * maxHeight > height * maxWidth) return [maxWidth, even(height * maxWidth / width)];
+  return [even(width * maxHeight / height), maxHeight];
 }
 
 function captureBounds(geometry, rect) {
@@ -73,9 +74,36 @@ function cancelIfAborted(signal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Capture was cancelled.', 'AbortError');
 }
 
-export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceState, signal, minimum = 1080 } = {}) {
+export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceState, signal, height = 1080, fps = 30 } = {}) {
   cancelIfAborted(signal);
-  if (!Number.isFinite(minimum) || minimum < 2 || minimum > MAX_OUTPUT_EDGE) throw new RangeError('Invalid capture size.');
+  let maxHeight, maxFps, interval, nextFrameAt, lastFrameAt, output;
+  function resetCadence() { nextFrameAt = lastFrameAt = undefined; }
+  function setLimits({ height: newHeight = maxHeight, fps: newFps = maxFps }) {
+    if (!WIDTH_LIMITS.has(newHeight) || !FPS_LIMITS.has(newFps)) throw new RangeError('Invalid video limits.');
+    if (newHeight === maxHeight && newFps === maxFps) return;
+    maxHeight = newHeight;
+    maxFps = newFps;
+    interval = 1_000_000 / newFps; // VideoFrame timestamps are microseconds.
+    output = undefined;
+    resetCadence();
+  }
+  setLimits({ height, fps });
+
+  function due(timestamp) {
+    if (!Number.isFinite(timestamp) || timestamp === lastFrameAt) return false;
+    if (nextFrameAt === undefined || timestamp < lastFrameAt || timestamp >= nextFrameAt + interval) {
+      // Start a new sampling schedule after an idle or restarted source.
+      nextFrameAt = timestamp + interval;
+    } else {
+      // Keep fractional deadlines on the source timeline. Snapping each deadline
+      // to the last delivered frame would turn a 60 Hz input capped at 24 into 20 Hz.
+      const tolerance = Math.min(4000, interval / 5);
+      if (timestamp + tolerance < nextFrameAt || timestamp - lastFrameAt + 1 < interval / 2) return false;
+      nextFrameAt += interval;
+    }
+    lastFrameAt = timestamp;
+    return true;
+  }
   if (typeof MediaStreamTrackProcessor !== 'function' || typeof MediaStreamTrackGenerator !== 'function' ||
       typeof VideoFrame !== 'function') {
     throw new Error('Update the Microsoft Edge WebView2 Runtime to share a window or display at this video size.');
@@ -114,6 +142,7 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
     const state = windowState || (muted ? 'unavailable' : '');
     if (blockedBy === state) return;
     blockedBy = state;
+    resetCadence();
     if (state) {
       ++interruption;
       reportSourceState(state);
@@ -157,7 +186,6 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
   let lastVisible;
   let lastGeometry;
   let region;
-  let output;
   let delivered = false;
   let startupResolve;
   let startupReject;
@@ -210,7 +238,7 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
         try {
           if (closed || blockedBy) continue;
           const visible = frame.visibleRect;
-          if (visible.width <= 2 || visible.height <= 2) { refreshGeometry(); continue; }
+          if (visible.width <= 2 || visible.height <= 2) { resetCadence(); refreshGeometry(); continue; }
           const resized = !lastVisible || visible.x !== lastVisible.x || visible.y !== lastVisible.y ||
             visible.width !== lastVisible.width || visible.height !== lastVisible.height;
           if (isWindow && resized && lastVisible) {
@@ -224,9 +252,11 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
             lastGeometry = geometry;
             region = isWindow ? captureBounds(geometry, visible) : visible;
             cropped = !!region && region !== visible;
-            if (region) output = outputSize(region.width, region.height, minimum);
+            output = undefined;
           }
-          if (!region) { refreshGeometry(); continue; }
+          if (!region) { resetCadence(); refreshGeometry(); continue; }
+          if (!due(frame.timestamp)) continue;
+          output ??= screenShareSize(region.width, region.height, maxHeight);
           const [width, height] = output;
           if (cropped || frame.displayWidth !== width || frame.displayHeight !== height) {
             // Chromium applies the visible rectangle and display size on the media path.
@@ -235,8 +265,6 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
             if (cropped) options.visibleRect = region;
             outputFrame = new VideoFrame(frame, options);
           }
-          // Display capture and the RTP sender already cap cadence. Keep the latest frame
-          // under backpressure without applying another frame-drop clock in between.
           const currentInterruption = interruption;
           await writer.write(outputFrame ?? frame);
           if (reportedState && !closed && !blockedBy && interruption === currentInterruption) reportSourceState('');
@@ -260,5 +288,5 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
   void deliverFrames().catch(() => {});
   await started;
   cancelIfAborted(signal);
-  return { track, close, get cropped() { return cropped; } };
+  return { track, close, setLimits, get cropped() { return cropped; } };
 }

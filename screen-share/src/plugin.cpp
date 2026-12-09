@@ -41,11 +41,12 @@ constexpr size_t RelayLimit = 24576;
 constexpr UINT RefreshMessage = WM_APP + 1, PacketMessage = WM_APP + 2,
                DisconnectMessage = WM_APP + 3, TrayMessage = WM_APP + 4, DockVisibilityMessage = WM_APP + 5,
                WatchMessage = WM_APP + 6, HostLayoutMessage = WM_APP + 7, VoiceMessage = WM_APP + 8,
-               BrowserFailedMessage = WM_APP + 9;
+               BrowserFailedMessage = WM_APP + 9, RequestShareMessage = WM_APP + 10;
 using ScreenShareHost = HWND(__cdecl *)(BOOL);
 using SetScreenShareLive = void(__cdecl *)(const unsigned *, unsigned);
 using ScreenShareDark = BOOL(__cdecl *)();
 using ScreenShareFullscreen = BOOL(__cdecl *)(BOOL);
+using ScreenSharePaneVisible = BOOL(__cdecl *)(BOOL);
 using ScreenShareLocale = const char *(__cdecl *)();
 constexpr size_t PacketLimit = 900;
 constexpr size_t PacketQueueLimit = 64;
@@ -115,6 +116,7 @@ struct State {
     SetScreenShareLive setScreenShareLive = nullptr;
     ScreenShareDark screenShareDark = nullptr;
     ScreenShareFullscreen screenShareFullscreen = nullptr;
+    ScreenSharePaneVisible screenSharePaneVisible = nullptr;
     std::string locale;
     bool waitingForDock = false;
     bool serverRelay = false;
@@ -126,6 +128,8 @@ struct State {
     mumble_channelid_t channel = -1;
     uint64_t epoch = 0, browserGeneration = 0, lastSend = 0;
     uint64_t browserDeadline = 0;
+    uint64_t shareRequestDeadline = 0;
+    std::optional<uint64_t> pageContextEpoch;
     uint64_t reopenBrowserAt = 0, lastBrowserRecovery = 0;
     bool relayRequested = false;
     bool recoveringBrowser = false;
@@ -250,6 +254,8 @@ void invalidateScope() {
     if (!state) return;
     if (state->setScreenShareLive) state->setScreenShareLive(nullptr, 0);
     state->pendingWatch.reset();
+    state->shareRequestDeadline = 0;
+    state->pageContextEpoch.reset();
     state->speakers.clear();
     state->relayRequested = false;
     ++state->epoch; state->connected = false; state->connection = -1; state->channel = -1;
@@ -426,6 +432,8 @@ void closeBrowser() {
     state->browserDeadline = 0;
     state->reopenBrowserAt = 0;
     state->ready = false;
+    state->shareRequestDeadline = 0;
+    state->pageContextEpoch.reset();
     // Close destroys the page and its media tracks even if the script is unresponsive.
     if (state->controller) state->controller->Close();
     state->web.Reset(); state->controller.Reset();
@@ -451,6 +459,33 @@ void recoverBrowser(uint64_t generation) {
         fail(screenText(L"Screen sharing stopped. Reopen the pane to retry.",
                         L"Трансляция остановлена. Откройте панель снова, чтобы повторить попытку."));
     }
+}
+
+void showWindow(bool reveal);
+void dispatchPendingShare() {
+    if (!state || !state->shareRequestDeadline) return;
+    if (GetTickCount64() >= state->shareRequestDeadline || !state->connected) {
+        state->shareRequestDeadline = 0;
+        return;
+    }
+    if (!state->ready || state->pageContextEpoch != state->epoch || !state->web) return;
+    state->shareRequestDeadline = 0;
+    LPWSTR source = nullptr;
+    state->web->get_Source(&source);
+    const bool trusted = isEmbeddedDocument(source);
+    CoTaskMemFree(source);
+    if (!trusted) return;
+    // Transfer only the real Qt toolbar gesture to our local document. The
+    // runtime still opens its native picker and grants capture after selection.
+    const auto result = state->web->CallDevToolsProtocolMethod(L"Runtime.evaluate",
+        LR"json({"expression":"window.mumbleRequestScreenShare()","userGesture":true})json",
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [](HRESULT error, LPCWSTR response) -> HRESULT {
+                if (FAILED(error) || !response || wcsstr(response, L"\"exceptionDetails\""))
+                    trace("Native share request failed");
+                return S_OK;
+            }).Get());
+    if (FAILED(result)) trace("Could not request the screen capture picker");
 }
 
 void createController(const std::shared_ptr<State>& current) {
@@ -614,6 +649,20 @@ void createController(const std::shared_ptr<State>& current) {
                             return S_OK;
                         }
                         if (!active->ready) return S_OK;
+                        if (message["type"] == "paneReady" && message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
+                            active->pageContextEpoch = active->epoch;
+                            dispatchPendingShare();
+                        }
+                        if (message["type"] == "paneVisibility" && active->screenSharePaneVisible &&
+                            message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
+                            const auto visible = message.at("visible").get<bool>();
+                            if (visible && active->connected) showWindow(true);
+                            if (!visible) {
+                                setFullscreen(false);
+                                active->screenSharePaneVisible(FALSE);
+                                resizeBrowser();
+                            }
+                        }
                         if (message["type"] == "signal") sendPacket(message);
                         if (message["type"] == "relay") sendRelay(message);
                         if (message["type"] == "liveUsers") updateLiveUsers(message);
@@ -763,6 +812,14 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             return 0;
         case RefreshMessage: refresh(wParam != 0); return 0;
+        case RequestShareMessage:
+            refresh();
+            if (state && state->dockHost && state->connected) {
+                state->shareRequestDeadline = GetTickCount64() + 12000;
+                showWindow(false);
+                dispatchPendingShare();
+            }
+            return 0;
         case DisconnectMessage:
             if (state && state->connection == static_cast<mumble_connection_t>(wParam)) invalidateScope();
             return 0;
@@ -834,8 +891,12 @@ MumbleStringWrapper wrap(const char* text) { return { text, strlen(text), false 
 void notifyRefresh(bool force = false) { if (const auto window = callbackWindow.load()) PostMessageW(window, RefreshMessage, force, 0); }
 } // namespace
 
+extern "C" void __cdecl mumble_screenShareRequestShareV1() {
+    if (const auto window = callbackWindow.load()) PostMessageW(window, RequestShareMessage, 0, 0);
+}
+
 MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAPIVersion() { return {1, 2, 0}; }
-MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 5}; }
+MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 6}; }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getName() { return wrap("Mumble Screenshare"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAuthor() { return wrap("Mumble Screenshare contributors"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getDescription() {
@@ -884,6 +945,8 @@ MUMBLE_PLUGIN_EXPORT mumble_error_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_init
             GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareDarkV1"));
         state->screenShareFullscreen = reinterpret_cast<ScreenShareFullscreen>(
             GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareFullscreenV1"));
+        state->screenSharePaneVisible = reinterpret_cast<ScreenSharePaneVisible>(
+            GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareSetPaneVisibleV1"));
         if (const auto locale = reinterpret_cast<ScreenShareLocale>(
                 GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareLocaleV1"))) {
             if (const auto name = locale(); name && *name) state->locale = name;
