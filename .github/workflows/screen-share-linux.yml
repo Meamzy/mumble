@@ -1,0 +1,51 @@
+name: Build Linux screen-share server
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source and pinned submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Ubuntu build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config git python3 \
+            python3-protobuf qtbase5-dev libboost-dev libssl-dev libprotobuf-dev libprotoc-dev \
+            protobuf-compiler libcap-dev libqt5sql5-sqlite openssl
+      - name: Fetch pinned libdatachannel source
+        run: |
+          revision=$(/usr/bin/python3 -c 'import json; print(json.load(open("screen-share/preview/version.json"))["mediaLibraryCommit"])')
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          media="$RUNNER_TEMP/libdatachannel"
+          git init "$media"
+          git -C "$media" remote add origin https://github.com/paullouisageneau/libdatachannel.git
+          git -C "$media" fetch --depth 1 origin "$revision"
+          git -C "$media" checkout --detach "$revision"
+          git -C "$media" submodule update --init --recursive
+      - name: Verify the relay rate limiter
+        run: |
+          cmake -S screen-share/tests/relay -B out/relay-tests -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/relay-tests --parallel 2
+          ctest --test-dir out/relay-tests --output-on-failure
+      - name: Build and verify the Ubuntu server candidate
+        run: |
+          bash screen-share/scripts/Build-Linux-Server.sh "$RUNNER_TEMP/libdatachannel"
+          /usr/bin/python3 screen-share/scripts/Package-Linux-Server.py \
+            --server out/server-linux/mumble-server --media-source "$RUNNER_TEMP/libdatachannel"
+      - name: Upload the tested package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-share-server-ubuntu-24.04-amd64
+          path: out/releases/Mumble-Screen-Share-Server-*-ubuntu-24.04-amd64.tar.gz*
+          if-no-files-found: error
+          compression-level: 0

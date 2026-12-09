@@ -5,5 +5,6 @@ Screen sharing is built into the Windows client. The matching Mumble server rela
 - [Client and server downloads](../releases/README.md)
 - [Client setup](release/CLIENT.md) and [server configuration](release/SERVER.md)
 - [Build the Windows client and server or build the Linux server](BUILD.md)
+- [Relay limits and release checks](PRODUCTION.md)
 
 The client integration is in `src/mumble` at the repository root, and the relay is in `src/murmur`. This directory holds the embedded client UI, tests, build scripts and packaging.

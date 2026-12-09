@@ -46,25 +46,29 @@ The default output root is `out\screen-share-x64`. The client files `mumble.exe`
 
 ### Package
 
-The packaging command writes separate client and server ZIPs with SHA-256 files under `releases`. Use either pair of component inputs to package one component independently.
+The packaging command writes separate client and server ZIPs with SHA-256 files. Use `--output-dir` to stage candidates under `out/releases`. Use either pair of component inputs to package one component independently.
 
 ```powershell
-python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel
+python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel --output-dir .\out\releases
 ```
 
 ## Linux server
 
 The native CMake target uses the Linux Qt5 and OpenSSL libraries. The shell script builds the server only with the pinned libdatachannel checkout from the build steps above. Use CMake 3.21 or newer for bundled libSRTP.
 
-On Ubuntu 24.04, install the build dependencies and the SQLite driver from your distro’s package repositories.
+On Ubuntu 24.04 amd64, install the build dependencies, SQLite driver, and smoke-test tools from the Ubuntu repositories.
 
 ```bash
-sudo apt install build-essential cmake pkg-config git python3 qtbase5-dev \
+sudo apt install build-essential cmake pkg-config git python3 python3-protobuf qtbase5-dev \
     libboost-dev libssl-dev libprotobuf-dev libprotoc-dev protobuf-compiler \
-    libcap-dev libqt5sql5-sqlite
+    libcap-dev libqt5sql5-sqlite openssl
 bash screen-share/scripts/Build-Linux-Server.sh ../libdatachannel
+/usr/bin/python3 screen-share/scripts/Package-Linux-Server.py \
+    --server out/server-linux/mumble-server --media-source ../libdatachannel
 ```
 
-The executable is `out/server-linux/mumble-server`. Run `ldd out/server-linux/mumble-server` to inspect shared library dependencies. Use a copy of the [sample INI](release/screen-share-local.ini) in a writable directory and follow the [server setup guide](release/SERVER.md).
+Initialize the Mumble submodules and use a clean, pinned libdatachannel checkout as described above. The packager verifies that the local Ubuntu binary starts, completes a Mumble login over TLS, and responds through the screen-share relay handler. It writes the `Mumble-Screen-Share-Server-<version>-ubuntu-24.04-amd64.tar.gz` candidate and its SHA-256 file under `out/releases`.
 
-This Linux recipe still needs a native build, startup check, and a Windows-client relay test before a Linux binary is listed. A Linux package should name its tested distro and CPU architecture.
+For a GitHub build, put the workflow file on your fork's default branch. Run **Build Linux screen-share server** under Actions and download its Ubuntu 24.04 amd64 artifact.
+
+Use the [server setup guide](release/SERVER.md) and complete the [release checks](PRODUCTION.md) with the resulting package before wider distribution.

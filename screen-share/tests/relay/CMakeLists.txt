@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.21)
+project(ScreenShareRelayBudgetTests LANGUAGES CXX)
+
+find_package(Threads REQUIRED)
+enable_testing()
+add_executable(screen-share-relay-budget-test relay_budget_test.cpp)
+target_compile_features(screen-share-relay-budget-test PRIVATE cxx_std_17)
+target_include_directories(screen-share-relay-budget-test PRIVATE "../../../src/murmur")
+target_link_libraries(screen-share-relay-budget-test PRIVATE Threads::Threads)
+add_test(NAME relay_budget COMMAND screen-share-relay-budget-test)

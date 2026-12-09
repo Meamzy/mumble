@@ -1,12 +1,13 @@
 #pragma once
 
+#include "ScreenShareBudget.h"
+
 #include <rtc/rtc.hpp>
 #include <nlohmann/json.hpp>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,7 +24,6 @@ constexpr rtc::SSRC VideoSsrc = 42;
 constexpr rtc::SSRC AudioSsrc = 43;
 constexpr std::size_t MaxViewers = 8;
 constexpr auto MinKeyframeInterval = std::chrono::milliseconds(250);
-using Clock = std::chrono::steady_clock;
 
 struct MediaEndpoint {
     uint16_t port;
@@ -71,18 +71,69 @@ struct Member {
     }
 };
 
+inline bool validControl(const rtc::Message &message) {
+    std::size_t offset = 0;
+    while (offset + sizeof(rtc::RtcpHeader) <= message.size()) {
+        const auto *header = reinterpret_cast<const rtc::RtcpHeader *>(message.data() + offset);
+        const auto size = header->lengthInBytes();
+        if (header->version() != 2 || size < sizeof(rtc::RtcpHeader) || size > message.size() - offset) return false;
+        auto body = size;
+        if (header->padding()) {
+            const auto padding = std::to_integer<unsigned>(message[offset + size - 1]);
+            if (offset + size != message.size() || !padding || padding > size - sizeof(rtc::RtcpHeader))
+                return false;
+            body -= padding;
+        }
+        if (header->payloadType() == 200 && body < rtc::RtcpSr::Size(header->reportCount())) return false;
+        if (header->payloadType() == 201 && body < rtc::RtcpRr::SizeWithReportBlocks(header->reportCount())) return false;
+        offset += size;
+    }
+    return offset != 0 && offset == message.size();
+}
+
 struct Broadcast {
     unsigned publisher;
     unsigned channel;
     std::shared_ptr<Member> source;
+    const std::shared_ptr<RateBudget> ingress;
+    const std::shared_ptr<ProcessBudget> process;
     std::map<unsigned, std::shared_ptr<Member>> viewers;
     using Destinations = std::vector<std::shared_ptr<Member>>;
     std::shared_ptr<const Destinations> destinations{std::make_shared<Destinations>()};
     std::mutex keyframeMutex;
     std::optional<Clock::time_point> lastKeyframeRequest;
 
-    Broadcast(unsigned user, unsigned room, std::shared_ptr<Member> sender)
-        : publisher(user), channel(room), source(std::move(sender)) {}
+    Broadcast(unsigned user, unsigned room, std::shared_ptr<Member> sender, std::shared_ptr<RateBudget> input,
+              std::shared_ptr<ProcessBudget> shared)
+        : publisher(user), channel(room), source(std::move(sender)), ingress(std::move(input)),
+          process(std::move(shared)) {}
+
+    bool takeIngress(std::size_t size) const {
+        return source->active && size <= MaxMediaPacket && ingress->take(size + DatagramOverhead);
+    }
+
+    bool takeEgress(std::size_t size, std::size_t copies = 1) const {
+        return source->active && size <= MaxMediaPacket && copies && process->egress.take(size + DatagramOverhead, copies);
+    }
+
+    bool takeRepair(std::size_t size) const {
+        return source->active && size <= MaxMediaPacket && process->repair.take(size + DatagramOverhead) &&
+               takeEgress(size);
+    }
+
+    static bool canSend(const Member &viewer, MediaTrack Member::*kind) {
+        const auto &media = viewer.*kind;
+        return viewer.active && media.track && media.payload >= 0 && media.track->isOpen();
+    }
+
+    using Recipients = std::array<const Member *, MaxViewers>;
+    static std::size_t collectRecipients(const Destinations &current, MediaTrack Member::*kind, Recipients &result) {
+        std::size_t count = 0;
+        for (const auto &viewer : current) {
+            if (canSend(*viewer, kind)) result[count++] = viewer.get();
+        }
+        return count;
+    }
 
     // Only the server thread changes membership. Media callbacks read a snapshot.
     void updateDestinations() {
@@ -93,18 +144,23 @@ struct Broadcast {
     }
 
     void requestKeyframe(std::chrono::milliseconds minimumInterval) {
-        std::lock_guard<std::mutex> lock(keyframeMutex);
-        const auto now = Clock::now();
-        if (!source->active || !source->video.track->isOpen() ||
-            (lastKeyframeRequest && now - *lastKeyframeRequest < minimumInterval)) return;
+        if (!source->active || !source->video.track->isOpen()) return;
+        {
+            const std::lock_guard<std::mutex> lock(keyframeMutex);
+            const auto now = Clock::now();
+            if (lastKeyframeRequest && now - *lastKeyframeRequest < minimumInterval) return;
+            lastKeyframeRequest = now;
+        }
         try {
-            if (source->video.track->requestKeyframe()) lastKeyframeRequest = now;
+            if (source->active) source->video.track->requestKeyframe();
         } catch (const std::exception &) {} // Publisher closed as the request was sent.
     }
 
     void forwardClock(const rtc::RtcpSr &report, MediaTrack Member::*kind, rtc::SSRC ssrc) {
         const auto current = std::atomic_load(&destinations);
-        if (!source->active || current->empty()) return;
+        Recipients recipients;
+        const auto count = collectRecipients(*current, kind, recipients);
+        if (!source->active || !count) return;
         // Keep the publisher's NTP/RTP mapping for lip sync across the two tracks.
         // Regenerate the compound report with the identifiers advertised to viewers.
         const auto senderSize = rtc::RtcpSr::Size(0);
@@ -123,28 +179,33 @@ struct Broadcast {
         item->type = 1; // CNAME
         item->setText(cname);
         description->preparePacket(1);
-        for (const auto &viewer : *current) {
-            const auto &media = viewer.get()->*kind;
-            if (!viewer->active || !media.track || !media.track->isOpen()) continue;
-            try { media.track->send(packet.data(), packet.size()); } catch (const std::exception &) {}
+        if (!takeEgress(packet.size(), count)) return;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto *viewer = recipients[i];
+            if (!source->active || !canSend(*viewer, kind)) continue;
+            try { (viewer->*kind).track->send(packet.data(), packet.size()); } catch (const std::exception &) {}
         }
     }
 
     void forward(rtc::binary packet, MediaTrack Member::*kind, rtc::SSRC ssrc) {
         // Bound the per-viewer retransmission cache in bytes as well as packets.
         // The WebRTC transports normally keep their media packets below the path MTU.
-        if (!source->active || packet.size() < sizeof(rtc::RtpHeader) || packet.size() > 4096) return;
+        if (!source->active || packet.size() < sizeof(rtc::RtpHeader) || packet.size() > MaxMediaPacket) return;
         auto *received = reinterpret_cast<rtc::RtpHeader *>(packet.data());
-        if (received->payloadType() != (source.get()->*kind).payload) return;
+        if (received->version() != 2 || received->payloadType() != (source.get()->*kind).payload) return;
         const auto current = std::atomic_load(&destinations);
+        Recipients recipients;
+        const auto count = collectRecipients(*current, kind, recipients);
+        // Reserve for all eligible viewers together to avoid favoring the first ones under load.
+        if (!takeEgress(packet.size(), count)) return;
         received->setSsrc(ssrc);
-        for (auto it = current->begin(); it != current->end(); ++it) {
-            const auto &viewer = *it;
-            const auto &media = viewer.get()->*kind;
-            if (!viewer->active || !media.track || !media.track->isOpen()) continue;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto *viewer = recipients[i];
+            if (!source->active || !canSend(*viewer, kind)) continue;
+            const auto &media = viewer->*kind;
             received->setPayloadType(static_cast<uint8_t>(media.payload));
             try {
-                if (std::next(it) == current->end()) media.track->send(std::move(packet));
+                if (i + 1 == count) media.track->send(std::move(packet));
                 else media.track->send(packet.data(), packet.size());
             } catch (const std::exception &) {} // This viewer closed while forwarding.
         }
@@ -155,10 +216,23 @@ struct Broadcast {
 // never waits for repair, including while a viewer asks for a burst of packets.
 class ViewerVideoFeedback final : public rtc::MediaHandler {
 public:
-    explicit ViewerVideoFeedback(std::function<void(std::chrono::milliseconds)> request)
-        : keyframe(std::move(request)), pli([this] { keyframe(MinKeyframeInterval); }) {}
+    ViewerVideoFeedback(std::weak_ptr<Broadcast> broadcast, std::weak_ptr<Member> viewer,
+                        std::function<void(std::chrono::milliseconds)> request)
+        : target(std::move(broadcast)), destination(std::move(viewer)), keyframe(std::move(request)),
+          pli([this] { keyframe(MinKeyframeInterval); }) {}
 
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        const auto active = target.lock();
+        const auto viewer = destination.lock();
+        if (!active || !active->source->active || !viewer || !viewer->active) {
+            messages.clear();
+            return;
+        }
+        messages.erase(std::remove_if(messages.begin(), messages.end(), [this](const auto &message) {
+            return message->type != rtc::Message::Control || message->size() < sizeof(rtc::RtcpHeader) ||
+                   message->size() > MaxMediaPacket || !feedback.take(message->size() + DatagramOverhead) ||
+                   !validControl(*message);
+        }), messages.end());
         pli.incoming(messages, send);
         unsigned budget = 32;
         bool unrecoverable = false;
@@ -230,6 +304,9 @@ private:
     }
 
     bool repair(uint16_t sequence, const rtc::message_callback &send) {
+        const auto active = target.lock();
+        const auto viewer = destination.lock();
+        if (!active || !active->source->active || !viewer || !viewer->active) return false;
         rtc::message_ptr packet;
         {
             std::lock_guard<std::mutex> lock(cacheMutex);
@@ -237,15 +314,21 @@ private:
             const auto now = Clock::now();
             if (!slot.packet || slot.sequence != sequence || now - slot.stored > MaxRepairAge) return false;
             if (slot.retries && now - slot.lastRetry < std::chrono::milliseconds(20)) return true;
-            if (slot.retries >= 2) return false;
+            if (slot.retries >= 2 || !repairs.take(slot.packet->size() + DatagramOverhead) ||
+                !active->takeRepair(slot.packet->size())) return false;
             ++slot.retries;
             slot.lastRetry = now;
             packet = slot.packet;
         }
+        if (!active->source->active || !viewer->active) return false;
         send(rtc::make_message(packet->size(), packet));
         return true;
     }
 
+    std::weak_ptr<Broadcast> target;
+    std::weak_ptr<Member> destination;
+    RateBudget feedback{16000, 100, std::chrono::milliseconds(250)};
+    RateBudget repairs{64000, 100, std::chrono::milliseconds(500)};
     std::function<void(std::chrono::milliseconds)> keyframe;
     rtc::PliHandler pli;
     std::mutex cacheMutex;
@@ -258,6 +341,15 @@ public:
         : target(std::move(broadcast)), kind(kind), ssrc(ssrc) {}
 
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        const auto active = target.lock();
+        if (!active || !active->source->active) {
+            messages.clear();
+            return;
+        }
+        messages.erase(std::remove_if(messages.begin(), messages.end(), [&active](const auto &message) {
+            return !active->takeIngress(message->size()) ||
+                   (message->type == rtc::Message::Control && !validControl(*message));
+        }), messages.end());
         for (const auto &message : messages) {
             if (message->type == rtc::Message::Binary && message->size() >= sizeof(rtc::RtpHeader)) {
                 const auto *rtp = reinterpret_cast<const rtc::RtpHeader *>(message->data());
@@ -270,20 +362,23 @@ public:
                     if (header->payloadType() == 200 && size >= rtc::RtcpSr::Size(0)) {
                         const auto *sr = reinterpret_cast<const rtc::RtcpSr *>(header);
                         if (sr->senderSSRC() == publisherSsrc.load(std::memory_order_relaxed))
-                            if (auto active = target.lock()) active->forwardClock(*sr, kind, ssrc);
+                            active->forwardClock(*sr, kind, ssrc);
                     }
                     offset += size;
                 }
             }
         }
-        rtc::RtcpReceivingSession::incoming(messages, send);
+        rtc::RtcpReceivingSession::incoming(messages, [active, &send](rtc::message_ptr message) {
+            if (active->takeEgress(message->size())) send(std::move(message));
+        });
     }
 
     bool requestKeyframe(const rtc::message_callback &send) override {
         // Viewer RTCP arrives on another transport thread. Its PLI must address
         // the publisher's video SSRC, independent of concurrent receiver reports.
         const auto source = publisherSsrc.load(std::memory_order_relaxed);
-        if (!source) return false;
+        const auto active = target.lock();
+        if (!source || !active || !active->takeEgress(rtc::RtcpPli::Size())) return false;
         auto packet = rtc::make_message(rtc::RtcpPli::Size(), rtc::Message::Control);
         reinterpret_cast<rtc::RtcpPli *>(packet->data())->preparePacket(source);
         send(std::move(packet));
@@ -310,6 +405,8 @@ inline int codecPayload(const rtc::Description::Media &media, const std::string 
 // and RTCP feedback run on the WebRTC worker threads.
 class Relay {
 public:
+    explicit Relay(std::shared_ptr<ProcessBudget> shared) : process(std::move(shared)) {}
+
     std::shared_ptr<Member> offer(unsigned user, unsigned channel, unsigned publisher,
                                   bool publish, const std::string &sdp, const MediaEndpoint &endpoint) {
         prune();
@@ -328,6 +425,7 @@ public:
             if (c == '\r' && i + 1 < sdp.size() && sdp[i + 1] == '\n') continue;
             if (c < 32 && c != '\n' && c != '\t') throw std::runtime_error("Invalid SDP character.");
         }
+        if (!process->offers.take(0)) throw std::runtime_error("Too many relay negotiations.");
         rtc::Description remote(sdp, rtc::Description::Type::Offer);
         // The browser initiates ICE checks toward the configured relay. Its observed
         // return address is learned by ICE; user-supplied probe destinations and DNS
@@ -389,7 +487,7 @@ public:
         }
         std::shared_ptr<Broadcast> broadcast = stream;
         if (publish) {
-            broadcast = std::make_shared<Broadcast>(user, channel, member);
+            broadcast = std::make_shared<Broadcast>(user, channel, member, ingress, process);
             receive(member->video, broadcast, &Member::video, VideoSsrc);
             if (member->audio.payload >= 0) receive(member->audio, broadcast, &Member::audio, AudioSsrc);
         } else {
@@ -397,7 +495,7 @@ public:
                 if (auto active = target.lock()) active->requestKeyframe(interval);
             };
             member->video.track->onOpen([keyframe] { keyframe(MinKeyframeInterval); });
-            member->video.track->setMediaHandler(std::make_shared<ViewerVideoFeedback>(keyframe));
+            member->video.track->setMediaHandler(std::make_shared<ViewerVideoFeedback>(broadcast, member, keyframe));
             if (member->audio.track) member->audio.track->onMessage([](rtc::binary) {}, nullptr);
         }
         member->connection->setRemoteDescription(remote);
@@ -409,6 +507,7 @@ public:
         else {
             auto &slot = broadcast->viewers[user];
             auto previous = std::move(slot);
+            if (previous) previous->active = false;
             slot = member;
             broadcast->updateDestinations();
             if (previous) close(previous);
@@ -416,18 +515,21 @@ public:
         return member;
     }
 
-    void leave(unsigned user) {
+    void leave(unsigned user, const Member *expected = nullptr) {
         if (!stream) return;
         if (stream->publisher == user) {
+            if (expected && stream->source.get() != expected) return;
             auto stopped = std::move(stream);
             stopped->source->active = false;
+            for (auto &entry : stopped->viewers) entry.second->active = false;
             for (auto &entry : stopped->viewers) close(entry.second);
             close(stopped->source);
             return;
         }
         const auto entry = stream->viewers.find(user);
-        if (entry == stream->viewers.end()) return;
+        if (entry == stream->viewers.end() || (expected && entry->second.get() != expected)) return;
         auto viewer = std::move(entry->second);
+        viewer->active = false;
         stream->viewers.erase(entry);
         stream->updateDestinations();
         close(viewer);
@@ -463,6 +565,9 @@ private:
         member->active = false;
         try { member->connection->close(); } catch (const std::exception &) {}
     }
+    const std::shared_ptr<ProcessBudget> process;
+    const std::shared_ptr<RateBudget> ingress = std::make_shared<RateBudget>(
+        1250000, 2500, std::chrono::milliseconds(500));
     std::shared_ptr<Broadcast> stream;
 };
 }

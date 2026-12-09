@@ -27,7 +27,7 @@ def write_package(releases, release, component, binaries, documents):
     entries = {**binaries, **{filename: source.read_bytes() for filename, source in documents.items()}}
     entries['version.json'] = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
 
-    releases.mkdir(exist_ok=True)
+    releases.mkdir(parents=True, exist_ok=True)
     archive = releases / f'{name}.zip'
     prefix = f'{name}/'
     with tempfile.NamedTemporaryFile(dir=releases, suffix='.zip', delete=False) as pending:
@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--server-dir', type=Path)
     parser.add_argument('--deps-root', type=Path, help='verified WebView2 SDK directory for the client')
     parser.add_argument('--media-source', type=Path, help='libdatachannel source directory for server licenses')
+    parser.add_argument('--output-dir', type=Path, help='override the default releases directory')
     args = parser.parse_args()
     if args.client_dir is None and args.server_dir is None:
         parser.error('specify --client-dir, --server-dir, or both')
@@ -81,7 +82,7 @@ def main():
         'licenses/GSL.txt': repo / '3rdparty/gsl/LICENSE',
         **{f'licenses/upstream/{path.name}': path for path in sorted((repo / '3rdPartyLicenses').glob('*.txt'))},
     }
-    releases = repo / 'releases'
+    releases = args.output_dir if args.output_dir is not None else repo / 'releases'
     if args.client_dir is not None:
         receipt = json.loads((args.deps_root / 'verification.json').read_text(encoding='utf-8'))
         sdk = receipt['webview2Directory']

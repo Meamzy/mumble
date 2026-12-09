@@ -5,6 +5,9 @@ import { createDescription, rtcSummary, hasTurn, setupFailure, monitorRelay, vid
 
 // English source strings are the fallback and also identify messages received from older clients.
 const russian = {
+  "Screen sharing requires a Mumble connection using TLS 1.2 or newer.": "Для трансляции экрана требуется подключение Mumble по TLS 1.2 или новее.",
+  "You need permission to enter this channel to share or watch a screen.": "Для трансляции или просмотра экрана нужно разрешение на вход в этот канал.",
+  "Screen sharing is disabled or its server media settings are invalid.": "Трансляция экрана отключена или настройки медиасервера недействительны.",
   "Mumble · Screen share": "Mumble · Демонстрация экрана",
   "Screen sharing": "Демонстрация экрана",
   "Choose a screen or window to share": "Выбрать экран или окно для демонстрации",
@@ -386,7 +389,7 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.8', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.9', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),

@@ -5,6 +5,29 @@
 #include <limits>
 
 namespace {
+bool secureScreenShareSignaling(const ServerUser &user) {
+    const auto protocol = user.sessionProtocol();
+    if (protocol == QSsl::TlsV1_2) return true;
+#if QT_VERSION >= QT_VERSION_CHECK(5, 12, 0)
+    if (protocol == QSsl::TlsV1_3) return true;
+#endif
+    return false;
+}
+
+std::shared_ptr<screen_share::ProcessBudget> screenShareProcessBudget() {
+    static const auto budget = []() -> std::shared_ptr<screen_share::ProcessBudget> {
+        constexpr auto setting = "MUMBLE_SCREEN_SHARE_MAX_EGRESS_KBPS";
+        if (!qEnvironmentVariableIsSet(setting))
+            return std::make_shared<screen_share::ProcessBudget>(screen_share::DefaultEgressKbps);
+        bool ok = false;
+        const auto kbps = qEnvironmentVariableIntValue(setting, &ok);
+        if (!ok || kbps < static_cast<int>(screen_share::MinimumEgressKbps) ||
+            kbps > static_cast<int>(screen_share::DefaultEgressKbps)) return {};
+        return std::make_shared<screen_share::ProcessBudget>(static_cast<unsigned>(kbps));
+    }();
+    return budget;
+}
+
 std::optional<screen_share::MediaEndpoint> screenShareEndpoint() {
     bool portOk = false;
     const auto port = qEnvironmentVariableIntValue("MUMBLE_SCREEN_SHARE_PORT", &portOk);
@@ -84,29 +107,48 @@ void Server::screenShareMessage(ServerUser *user, const std::string &data) {
         const auto mode = request.at("mode").get<std::string>();
         if (mode == "stop") { screenShareLeave(session); return; }
         if (mode != "publish" && mode != "watch") return;
-        const auto endpoint = screenShareEndpoint();
-        if (!endpoint) {
-            reply({{"type", "error"}, {"error", "Screen sharing is disabled or its server media endpoint is invalid."}});
+        if (!secureScreenShareSignaling(*user)) {
+            reply({{"type", "error"}, {"error", "Screen sharing requires a Mumble connection using TLS 1.2 or newer."}});
             return;
         }
-        auto canPublish = [this](ServerUser *candidate, unsigned room) {
+        const auto endpoint = screenShareEndpoint();
+        const auto budget = screenShareProcessBudget();
+        if (!endpoint || !budget) {
+            reply({{"type", "error"}, {"error", "Screen sharing is disabled or its server media settings are invalid."}});
+            return;
+        }
+        auto canAccess = [this](ServerUser *candidate, unsigned room) {
             return candidate && candidate->sState == ServerUser::Authenticated && candidate->cChannel &&
-                   candidate->cChannel->iId == room && !candidate->bMute && !candidate->bSuppress &&
+                   candidate->cChannel->iId == room && hasPermission(candidate, candidate->cChannel, ChanACL::Enter);
+        };
+        auto canPublish = [this, canAccess](ServerUser *candidate, unsigned room) {
+            return canAccess(candidate, room) && !candidate->bMute && !candidate->bSuppress &&
                    hasPermission(candidate, candidate->cChannel, ChanACL::Speak);
         };
-        auto recheck = [this, canPublish] {
+        auto recheck = [this, canAccess, canPublish] {
             screenShareRelay->prune();
-            if (const auto *active = screenShareRelay->broadcast()) {
-                if (!canPublish(qhUsers.value(active->publisher), active->channel)) screenShareLeave(active->publisher);
+            const auto *active = screenShareRelay->broadcast();
+            if (!active) return;
+            if (!canPublish(qhUsers.value(active->publisher), active->channel)) {
+                screenShareLeave(active->publisher);
+                return;
+            }
+            for (auto it = active->viewers.begin(); it != active->viewers.end();) {
+                const auto viewer = (it++)->first;
+                if (!canAccess(qhUsers.value(viewer), active->channel)) screenShareLeave(viewer);
             }
         };
-        if (!screenShareRelay) screenShareRelay = std::make_shared<screen_share::Relay>();
-        recheck();
-        unsigned int publisher = session;
+        if (!canAccess(user, channel)) {
+            reply({{"type", "error"}, {"error", "You need permission to enter this channel to share or watch a screen."}});
+            return;
+        }
         if (mode == "publish" && !canPublish(user, channel)) {
             reply({{"type", "error"}, {"error", "You need permission to speak in this channel to share your screen."}});
             return;
         }
+        if (!screenShareRelay) screenShareRelay = std::make_shared<screen_share::Relay>(budget);
+        recheck();
+        unsigned int publisher = session;
         if (mode == "watch") {
             const auto &value = request.at("publisher");
             if (!value.is_number_unsigned() || value.get<uint64_t>() > (std::numeric_limits<unsigned int>::max)()) return;
@@ -127,7 +169,11 @@ void Server::screenShareMessage(ServerUser *user, const std::string &data) {
             });
             timer->start(1000);
         }
-        waitForScreenShareAnswer(user, pending, 160, reply, [this, session] { screenShareLeave(session); });
+        waitForScreenShareAnswer(user, pending, 160, reply,
+                                 [this, session, expected = std::weak_ptr<screen_share::Member>(pending)] {
+            if (const auto member = expected.lock(); member && screenShareRelay)
+                screenShareRelay->leave(session, member.get());
+        });
     } catch (const std::exception &) {
         reply({{"type", "error"}, {"error", "The server refused this share. Check the channel, viewer count and media port."}});
     }
