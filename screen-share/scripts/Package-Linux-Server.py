@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a test archive for an Ubuntu 24.04 amd64 server binary."""
+"""Build a test archive for a Debian 12 or Ubuntu 24.04 amd64 server binary."""
 
 import argparse
 import gzip
@@ -24,8 +24,10 @@ def main():
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
         parser.error('run on a native Linux x86-64 build host')
     os_release = platform.freedesktop_os_release()
-    if os_release.get('ID') != 'ubuntu' or os_release.get('VERSION_ID') != '24.04':
-        parser.error('this package targets Ubuntu 24.04 amd64')
+    distributions = {('debian', '12'): 'debian-12-amd64', ('ubuntu', '24.04'): 'ubuntu-24.04-amd64'}
+    target = distributions.get((os_release.get('ID'), os_release.get('VERSION_ID')))
+    if target is None:
+        parser.error('this package targets Debian 12 or Ubuntu 24.04 amd64')
 
     feature = Path(__file__).resolve().parents[1]
     repo = feature.parent
@@ -61,7 +63,7 @@ def main():
     digest = hashlib.sha256(data).hexdigest()
     manifest = {
         **release,
-        'platform': 'ubuntu-24.04-amd64',
+        'platform': target,
         'component': 'server',
         'sourceCommit': subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip(),
         'sourceTreeDirty': bool(subprocess.check_output(['git', '-C', str(repo), 'status', '--porcelain'], text=True).strip()),
@@ -89,8 +91,8 @@ def main():
         'shared-libraries.txt': libraries.encode(),
         **{name: path.read_bytes() for name, path in documents.items()},
     }
-    name = f'Mumble-Screen-Share-Server-{version}-ubuntu-24.04-amd64'
-    output = repo / 'out/releases'
+    name = f'Mumble-Screen-Share-Server-{version}-{target}'
+    output = repo / 'releases'
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f'{name}.tar.gz'
     with tempfile.TemporaryDirectory(dir=output) as temp:

@@ -52,6 +52,8 @@ compile_commands.json
 __pycache__/
 CMakeSettings.json
 
-# Historical combined archives are retained by their version tags.
-/releases/Mumble-Screen-Share-[0-9]*-windows-x64.zip
-/releases/Mumble-Screen-Share-[0-9]*-windows-x64.zip.sha256
+# Local release archives. Earlier tracked releases remain available at their tags.
+/releases/*.zip
+/releases/*.zip.sha256
+/releases/*.tar.gz
+/releases/*.tar.gz.sha256

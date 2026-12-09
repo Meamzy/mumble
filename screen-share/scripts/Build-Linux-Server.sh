@@ -32,6 +32,6 @@ cmake -S "$source_root" -B "$build_root" \
     -DCMAKE_BUILD_TYPE=Release "-DBUILD_NUMBER=$build_number" \
     -Dclient=OFF -Dserver=ON -Dstatic=OFF -Dplugins=OFF -Dtests=OFF \
     -Dpackaging=OFF -Dice=OFF -Dzeroconf=OFF -Doverlay=OFF \
-    -Dwarnings-as-errors=OFF -Dlto=OFF "-DSCREEN_SHARE_MEDIA_SOURCE=$media_source"
+    -Dwarnings-as-errors=OFF -DENABLE_WARNINGS_AS_ERRORS=OFF -Dlto=OFF "-DSCREEN_SHARE_MEDIA_SOURCE=$media_source"
 cmake --build "$build_root" --target mumble-server --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 printf 'Built %s/mumble-server\n' "$build_root"
