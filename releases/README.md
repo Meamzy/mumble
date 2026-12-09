@@ -1,5 +1,11 @@
 # Windows x64 releases
 
+## 0.9.7
+
+[Mumble Screen Share 0.9.7](Mumble-Screen-Share-0.9.7-windows-x64.zip) fixes how the native toolbar opens the Windows source picker. Canceling keeps the current layout and any stream already playing. [Archive checksum](Mumble-Screen-Share-0.9.7-windows-x64.zip.sha256)
+
+The local release tag is `screen-share-v0.9.7`.
+
 ## 0.9.6
 
 [Mumble Screen Share 0.9.6](Mumble-Screen-Share-0.9.6-windows-x64.zip) opens the Windows picker from the native toolbar, keeps chat and log out of the active stream pane, and restores them on stop. Audio is requested by default. The sharer can change resolution and frame-rate caps independently while streaming. [Archive checksum](Mumble-Screen-Share-0.9.6-windows-x64.zip.sha256)
