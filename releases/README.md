@@ -1,5 +1,11 @@
 # Windows x64 releases
 
+## 0.9.8
+
+[Mumble Screen Share 0.9.8](Mumble-Screen-Share-0.9.8-windows-x64.zip) gives the Windows source picker room to display inside the client. The share pane opens after you choose a source. [Archive checksum](Mumble-Screen-Share-0.9.8-windows-x64.zip.sha256)
+
+The local release tag is `screen-share-v0.9.8`.
+
 ## 0.9.7
 
 [Mumble Screen Share 0.9.7](Mumble-Screen-Share-0.9.7-windows-x64.zip) fixes how the native toolbar opens the Windows source picker. Canceling keeps the current layout and any stream already playing. [Archive checksum](Mumble-Screen-Share-0.9.7-windows-x64.zip.sha256)
