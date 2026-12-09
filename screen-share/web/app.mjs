@@ -389,7 +389,7 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.9', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.10', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
@@ -558,7 +558,7 @@ function closeOutgoing(id) {
   if (recentOutgoing.length > 4) recentOutgoing.shift();
   clearTimeout(entry.timeout); outgoing.delete(id); entry.pc.close(); render();
 }
-function stopLocal(announce = true) {
+function stopLocal(announce = true, hidePane = true) {
   const session = shareSession;
   captureLifetime?.abort();
   captureLifetime = null;
@@ -583,7 +583,7 @@ function stopLocal(announce = true) {
     if (announce) void send(id, { type: 'bye', session });
   }
   if (session && announce && context.connected) signaler.announce('');
-  if (previous && !watching) presentScreenShare(false);
+  if (hidePane && previous && !watching) presentScreenShare(false);
   render();
 }
 function unwatch(notify = true, hidePane = true) {
@@ -721,7 +721,7 @@ async function startShare(onPickerResult) {
     shareSession = token();
     video.contentHint = sourceVideo.getSettings().displaySurface === 'monitor' ? 'motion' : 'detail';
     if (video !== sourceVideo) video.addEventListener('ended', () => {
-      if (captureSource === captured) { stopLocal(); status('The capture stopped producing video.'); }
+      if (captureSource === captured) { stopLocal(true, false); status('The capture stopped producing video.'); }
     }, { signal: attempt.signal });
     for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
       if (captureSource === captured) { captureAudioState(); status('Audio capture ended. Video is still sharing.'); }
@@ -749,7 +749,7 @@ async function startShare(onPickerResult) {
         },
         interrupted() { status('Share interrupted. Reconnecting to the server relay…'); },
         failed() {
-          stopLocal();
+          stopLocal(true, false);
           status('The screen share could not reach the server media port.');
         }
       });
@@ -763,7 +763,7 @@ async function startShare(onPickerResult) {
       : 'Sharing your screen.');
   } catch (e) {
     if (attempt.signal.aborted) return;
-    stopLocal();
+    stopLocal(true, false);
     if (e.name === 'NotAllowedError' || e.name === 'AbortError') {
       status('No source was shared.');
       finishPicker('closed');
@@ -823,13 +823,13 @@ async function watch(peer, session) {
         interrupted() { connectionPhase(entry, 'Reconnecting to the server relay…'); },
         failed() {
           entry.result = 'The server media connection failed. Check that the server media UDP port is reachable.';
-          unwatch(); status(entry.result);
+          unwatch(true, false); status(entry.result);
         }
       });
       await negotiateRelay(pc, entry.lifetime.signal, 'watch', peer);
     }
     catch (error) {
-      if (watching === entry) { entry.result = error.message; unwatch(); report(error); }
+      if (watching === entry) { entry.result = error.message; unwatch(true, false); report(error); }
     }
     return;
   }

@@ -1,4 +1,5 @@
 const RECT_TOLERANCE = 2;
+const GEOMETRY_STALL_MS = 500;
 const WIDTH_LIMITS = new Map([[480, 854], [720, 1280], [1080, 1920], [1440, 2560]]);
 const FPS_LIMITS = new Set([24, 30, 60]);
 
@@ -132,6 +133,7 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
   let blockedBy = '';
   let interruption = 0;
   let reportedState = '';
+  let geometryMismatchSince;
 
   function reportSourceState(state) {
     if (reportedState === state) return;
@@ -142,6 +144,7 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
     const state = windowState || (muted ? 'unavailable' : '');
     if (blockedBy === state) return;
     blockedBy = state;
+    geometryMismatchSince = undefined;
     resetCadence();
     if (state) {
       ++interruption;
@@ -254,7 +257,19 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
             cropped = !!region && region !== visible;
             output = undefined;
           }
-          if (!region) { resetCadence(); refreshGeometry(); continue; }
+          if (!region) {
+            // A resize temporarily invalidates geometry. Report only a sustained
+            // mismatch with real incoming frames and a measured window.
+            if (delivered && geometry) {
+              const now = performance.now();
+              geometryMismatchSince ??= now;
+              if (now - geometryMismatchSince >= GEOMETRY_STALL_MS) reportSourceState('unavailable');
+            }
+            resetCadence();
+            refreshGeometry();
+            continue;
+          }
+          geometryMismatchSince = undefined;
           if (!due(frame.timestamp)) continue;
           output ??= screenShareSize(region.width, region.height, maxHeight);
           const [width, height] = output;

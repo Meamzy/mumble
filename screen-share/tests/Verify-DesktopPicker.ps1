@@ -1,19 +1,27 @@
+param([string]$BuildRoot)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$buildRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'build'
-$release = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../preview/version.json') -Raw | ConvertFrom-Json
-$package = Join-Path $buildRoot "$($release.name) $($release.version)"
-$binary = Join-Path $package 'mumble.exe'
-$manifest = Get-Content -LiteralPath (Join-Path $package 'version.json') -Raw | ConvertFrom-Json
-if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $manifest.files.'mumble.exe') {
-    throw 'The demo executable hash does not match the package.'
+$splitPackages = [bool]$BuildRoot
+if (-not $splitPackages) {
+    $BuildRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'build'
 }
+$release = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../preview/version.json') -Raw | ConvertFrom-Json
 $directory = (Resolve-Path -LiteralPath (Get-Content -LiteralPath (Join-Path $buildRoot 'desktop-session.txt') -Raw)).Path
 $desktop = (Resolve-Path -LiteralPath (Join-Path $buildRoot 'sessions/desktop')).Path
 if ((Split-Path -Parent $directory) -ne $desktop -or
     (Split-Path -Leaf $directory) -notmatch ('^' + [regex]::Escape($release.version) + '(-|$)')) {
     throw 'Expected a desktop session for this release.'
+}
+$package = if ($splitPackages) { Join-Path $directory 'client' }
+    else { Join-Path $BuildRoot "$($release.name) $($release.version)" }
+$binary = Join-Path $package 'mumble.exe'
+$manifest = Get-Content -LiteralPath (Join-Path $package 'version.json') -Raw | ConvertFrom-Json
+if ($manifest.version -ne $release.version -or
+    ($splitPackages -and ($manifest.component -ne 'client' -or $manifest.platform -ne 'windows-x64')) -or
+    (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $manifest.files.'mumble.exe') {
+    throw 'The demo executable or manifest does not match the client package.'
 }
 $address = [uri](Get-Content -LiteralPath (Join-Path $directory 'connection.txt') -Raw)
 if ($address.Scheme -ne 'mumble' -or $address.Host -ne '127.0.0.1' -or $address.Port -lt 1024) {

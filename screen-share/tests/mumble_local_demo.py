@@ -15,6 +15,7 @@ import urllib.request
 import uuid
 from cdp_client import CDP
 from mumble_native_smoke import plugin_window, dismiss_startup_dialogs, USER32
+from release_packages import read_windows_package
 from server_package import extract_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -447,14 +448,22 @@ def constrain_media_paths(page, media_port, unreachable_port):
     })""" + f'({json.dumps({"mediaPort": media_port, "unreachablePort": unreachable_port})})')
 
 
-def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False, hold_open=True):
+def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False, hold_open=True,
+         *, packages=None, capture_fixture=None):
     identity = subprocess.check_output(['whoami'], text=True).strip()
     if 'codexsandbox' not in identity.lower(): raise RuntimeError('Live demo must remain in the command sandbox')
     release = json.loads((ROOT / 'preview' / 'version.json').read_text(encoding='utf-8')) if preview else None
     build = ROOT / 'build'
     package = build / f"{release['name']} {release['version']}" if preview else ROOT / 'dist'
-    if preview:
-        manifest = json.loads((package / 'version.json').read_text(encoding='utf-8'))
+    if packages:
+        client_files = read_windows_package(packages[0], 'client', release)
+        server_files = read_windows_package(packages[1], 'server', release)
+        build = ROOT.parent / 'out' / 'screen-share-validation'
+    elif preview:
+        manifest_path = package / 'version.json'
+        if not manifest_path.is_file():
+            raise FileNotFoundError('Pass the split Windows ZIPs with --client-package and --server-package.')
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         files = manifest['files']
         required = {'mumble.exe', 'mumble-server.exe', 'renamenoise.dll', 'speexdsp.dll'}
         if not required.issubset(files):
@@ -462,7 +471,18 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         for name, expected in files.items():
             if Path(name).name != name or hashlib.sha256((package / name).read_bytes()).hexdigest().upper() != expected:
                 raise RuntimeError(f'Preview binary does not match version.json: {name}')
+    if not desktop_clients:
+        fixtures = ROOT / 'build' / 'validation' if preview else ROOT / 'build'
+        capture_fixture = (capture_fixture or fixtures / 'Release' / 'capture_window.exe').resolve()
+        if not capture_fixture.is_file():
+            raise FileNotFoundError(f'Capture fixture is missing: {capture_fixture}')
     work = create_session_directory(build, release['version'] if preview else 'standalone-plugin', desktop_clients)
+    if packages:
+        package = work / 'client'
+        for directory, files in ((package, client_files), (work / 'server', server_files)):
+            directory.mkdir()
+            for filename, data in files.items():
+                (directory / filename).write_bytes(data)
     if not desktop_clients:
         publish_session(build, work, desktop=False)
     processes, logs, pages = [], [], []
@@ -474,7 +494,10 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         processes.append(process)
         return process
     try:
-        server = package / 'mumble-server.exe' if preview else extract_server(work)
+        if preview:
+            server = (work / 'server' if packages else package) / 'mumble-server.exe'
+        else:
+            server = extract_server(work)
         port = free_port(64739 if hold_open else 0)
         key, cert, _, digest = certificate(work, 'LocalMumbleDemo')
         welcome = ('Share a window from Sharer, then watch it from Viewer.' if desktop_clients
@@ -516,8 +539,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             return
         if verify_locale:
             verify_russian_client(package, work, port, digest, launch)
-        fixtures = ROOT / 'build' / 'validation' if preview else ROOT / 'build'
-        source_args = [str(fixtures / 'Release' / 'capture_window.exe')]
+        source_args = [str(capture_fixture)]
         if preview: source_args.append('--measure-motion')
         source = launch(source_args, work, log_name='capture.log')
         source_title = 'Mumble-Screenshare-Test-Source'

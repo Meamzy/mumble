@@ -211,6 +211,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', nargs='?', choices=('desktop', 'validate', 'plugin', 'plugin-demo'))
     parser.add_argument('--media-port', type=int, help='loopback UDP media port for desktop or validate')
+    parser.add_argument('--client-package', type=Path, help='Windows client ZIP for desktop or validate')
+    parser.add_argument('--server-package', type=Path, help='Windows server ZIP for desktop or validate')
+    parser.add_argument('--capture-fixture', type=Path, help='built capture_window.exe for validate')
     args = parser.parse_args()
     mode = args.mode
     if mode is None:
@@ -220,6 +223,14 @@ if __name__ == '__main__':
         mode = next((name for marker, name in markers if (ROOT / 'build' / marker).exists()), 'plugin')
     if args.media_port is not None and (mode not in ('desktop', 'validate') or not 1024 <= args.media_port <= 65535):
         parser.error('--media-port requires desktop or validate mode and a port between 1024 and 65535')
+    if (args.client_package is None) != (args.server_package is None):
+        parser.error('--client-package and --server-package must be provided together')
+    if args.client_package and mode not in ('desktop', 'validate'):
+        parser.error('split Windows packages require desktop or validate mode')
+    if args.capture_fixture and mode != 'validate':
+        parser.error('--capture-fixture requires validate mode')
+    if args.client_package and mode == 'validate' and args.capture_fixture is None:
+        parser.error('validating split packages requires --capture-fixture')
     if mode == 'plugin':
         main()
     else:
@@ -227,4 +238,6 @@ if __name__ == '__main__':
         demo(preview=mode != 'plugin-demo', desktop_clients=mode == 'desktop',
              media_port=args.media_port or (64741 if args.mode == 'validate' else 64740),
              verify_locale=mode == 'validate',
-             hold_open=mode != 'validate' or args.mode is None)
+             hold_open=mode != 'validate' or args.mode is None,
+             packages=(args.client_package, args.server_package) if args.client_package else None,
+             capture_fixture=args.capture_fixture)

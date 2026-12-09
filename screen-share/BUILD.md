@@ -46,11 +46,33 @@ The default output root is `out\screen-share-x64`. The client files `mumble.exe`
 
 ### Package
 
-The packaging command writes separate client and server ZIPs with SHA-256 files. Packages and checksums go in `releases`. Use either pair of component inputs to package one component independently.
+The packaging command writes separate client and server ZIPs with SHA-256 files. Use `--output-dir` to stage candidate packages outside the published `releases` directory. Use either pair of component inputs to package one component independently.
 
 ```powershell
-python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel
+$packages = '.\out\screen-share-x64\packages'
+python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share-x64\client\Release --server-dir .\out\screen-share-x64\server\Release --deps-root .\screen-share\.deps --media-source ..\libdatachannel --output-dir $packages
 ```
+
+### Validate the Windows packages
+
+Run the harness under the Codex Windows command sandbox with a desktop session and a writable build output directory. Validation uses the WebView2 Runtime, Git for Windows' OpenSSL, and the stock Mumble client. Install Git and the stock client in their default Program Files locations. Build the capture fixture with the same verified SDK inputs.
+
+```powershell
+cmake -S .\screen-share -B .\out\screen-share-fixtures -A x64 -DBUILD_TESTING=ON
+cmake --build .\out\screen-share-fixtures --config Release --target capture_window
+```
+
+Pass locally built client and Windows server ZIPs with their adjacent SHA-256 files. The harness verifies each manifest and stages the binaries under `out/screen-share-validation`.
+
+```powershell
+$version = (Get-Content .\screen-share\preview\version.json -Raw | ConvertFrom-Json).version
+python -B .\screen-share\tests\mumble_native_smoke.py validate `
+  --client-package (Join-Path $packages "Mumble-Screen-Share-Client-$version-windows-x64.zip") `
+  --server-package (Join-Path $packages "Mumble-Screen-Share-Server-$version-windows-x64.zip") `
+  --capture-fixture .\out\screen-share-fixtures\Release\capture_window.exe
+```
+
+For a manual two-client session, use `desktop` with the same ZIP arguments. Open the reported `Launch Both.cmd` inside the test environment. Run `.\screen-share\tests\Verify-DesktopPicker.ps1 -BuildRoot .\out\screen-share-validation` there to check the native picker. Follow the [release checks](PRODUCTION.md) for cross-network playback using the Docker kit.
 
 ## Linux server
 
@@ -77,6 +99,6 @@ Use the [server setup guide](release/SERVER.md) and complete the [release checks
 
 First build and package the Debian 12 amd64 server as described above. Then, from the Mumble checkout, run:
 
-    python3 screen-share/scripts/Package-Docker.py releases/Mumble-Screen-Share-Server-0.9.9-debian-12-amd64.tar.gz
+    python3 screen-share/scripts/Package-Docker.py releases/Mumble-Screen-Share-Server-0.9.10-debian-12-amd64.tar.gz
 
 The command verifies the server package and writes a Docker build ZIP and checksum in releases. Users extract the ZIP once and follow the [Docker setup guide](docker/README.md).

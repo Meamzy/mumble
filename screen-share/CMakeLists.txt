@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MumbleScreenshare VERSION 0.9.9 LANGUAGES CXX RC)
+project(MumbleScreenshare VERSION 0.9.10 LANGUAGES CXX RC)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Build with MSVC for Windows x64 (Visual Studio 2022 or newer).")
 endif()

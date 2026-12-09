@@ -14,6 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('debian_package', type=Path)
+    parser.add_argument('--output-dir', type=Path, help='override the default releases directory')
     args = parser.parse_args()
     feature = Path(__file__).resolve().parents[1]
     version = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))['version']
@@ -54,8 +55,8 @@ def main():
         'server/SHA256SUMS': checksums.encode('ascii'),
     }
 
-    releases = feature.parent / 'releases'
-    releases.mkdir(exist_ok=True)
+    releases = args.output_dir if args.output_dir is not None else feature.parent / 'releases'
+    releases.mkdir(parents=True, exist_ok=True)
     archive = releases / f'Mumble-Screen-Share-Server-{version}-docker-amd64.zip'
     digest_file = archive.with_suffix('.zip.sha256')
     if archive.exists() or digest_file.exists():

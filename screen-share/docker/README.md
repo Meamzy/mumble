@@ -1,4 +1,4 @@
-# Mumble Screen Share 0.9.9 Docker server
+# Mumble Screen Share 0.9.10 Docker server
 
 Extract this ZIP into one folder. It contains the server binary and everything needed to build the Linux amd64 runtime image. The Dockerfile verifies the build files before starting the server. Docker Engine and Docker Compose are required.
 
@@ -7,5 +7,7 @@ Extract this ZIP into one folder. It contains the server binary and everything n
 3. Run docker compose up -d --build. Connect the Windows Mumble client to the server address and VOICE_PORT.
 
 Allow VOICE_PORT over TCP and UDP and SCREEN_SHARE_PORT over UDP. If forwarding through a router, use the same external and internal screen-share port. Compose applies SCREEN_SHARE_PORT to both sides of the UDP mapping because the relay advertises this port in its WebRTC answer. You can set BIND_IPV4 to restrict where Docker publishes the ports.
+
+Set MUMBLE_SCREEN_SHARE_MAX_EGRESS_KBPS in .env to cap outgoing relay traffic. The supported range is 1000 to 80000 kilobits per second. Mumble voice and signaling are outside this cap.
 
 The named volume mumble-data holds the database. docker compose down stops the stack and keeps that volume. For Internet use, have participants verify the server's TLS certificate. The server operator can access relayed media.

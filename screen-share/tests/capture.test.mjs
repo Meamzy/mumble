@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { prepareVideo, screenShareSize } from '../web/capture.mjs';
 
 test('capture limits preserve the full source within both preset dimensions', () => {
@@ -11,7 +12,7 @@ test('capture limits preserve the full source within both preset dimensions', ()
   assert.deepEqual(screenShareSize(640, 360, 720), [640, 360]);
 });
 
-test('live capture changes caps and samples source timestamps across rate and mute transitions', async t => {
+function mockCapture(t, displaySurface = 'monitor') {
   let input;
   const output = [];
   const mocks = {
@@ -38,13 +39,19 @@ test('live capture changes caps and samples source timestamps across rate and mu
     });
   }
   const source = new EventTarget();
-  source.getSettings = () => ({ displaySurface: 'monitor' });
-  async function push(timestamp) {
+  source.getSettings = () => ({ displaySurface });
+  source.label = 'Capture test source';
+  async function push(timestamp, width = 2560, height = 1440) {
     await new Promise(resolve => input.enqueue({
-      timestamp, visibleRect: { x: 0, y: 0, width: 2560, height: 1440 },
-      displayWidth: 2560, displayHeight: 1440, close: resolve
+      timestamp, visibleRect: { x: 0, y: 0, width, height },
+      displayWidth: width, displayHeight: height, close: resolve
     }));
   }
+  return { source, push, output };
+}
+
+test('live capture changes caps and samples source timestamps across rate and mute transitions', async t => {
+  const { source, push, output } = mockCapture(t);
   const starting = prepareVideo(source, { height: 1080, fps: 24 });
   await push(0);
   const prepared = await starting;
@@ -79,4 +86,48 @@ test('live capture changes caps and samples source timestamps across rate and mu
   for (let n = 0; n < 60; ++n) await push(20_000_000 + Math.round(n * 1_000_000 / 60));
   assert.equal(output.length - restored, 60);
   assert.throws(() => prepared.setLimits({ fps: 15 }), RangeError);
+});
+
+test('a persistent window crop mismatch is reported until a verified frame is written', async t => {
+  const { source, push, output } = mockCapture(t, 'window');
+  let now = 0;
+  let geometry = { identity: 'same-window', visible: [2560, 1440, 0, 0, 0, 0] };
+  const states = [];
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  async function advance(ms) {
+    now += ms;
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  }
+  const starting = prepareVideo(source, {
+    getWindowGeometry: () => geometry,
+    onSourceState: state => states.push({ state, frames: output.length })
+  });
+  await setImmediate();
+  await push(0);
+  const prepared = await starting;
+  t.after(() => prepared.close());
+  assert.deepEqual(output, [[0, 1920, 1080]]);
+
+  await advance(1000);
+  assert.deepEqual(states, [], 'An unchanged window may go quiet.');
+  await push(1_000_000, 1280, 720);
+  await advance(500);
+  await push(1_500_000, 1280, 720);
+  assert.deepEqual(states, [], 'Allow a transient mismatch while the window resizes.');
+
+  await advance(500);
+  await push(2_000_000, 1280, 720);
+  assert.deepEqual(states, [{ state: 'unavailable', frames: 1 }]);
+  await advance(500);
+  await push(2_500_000, 1280, 720);
+  assert.equal(states.length, 1, 'Do not repeat the unavailable state.');
+
+  geometry = { ...geometry, visible: [1280, 720, 0, 0, 0, 0] };
+  await advance(500);
+  assert.equal(states.length, 1, 'A verified crop alone does not resume video.');
+  await push(3_000_000, 1280, 720);
+  assert.deepEqual(output.at(-1), [3_000_000, 1280, 720]);
+  assert.deepEqual(states.at(-1), { state: '', frames: 2 });
 });

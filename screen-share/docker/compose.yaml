@@ -1,11 +1,12 @@
 services:
   mumble:
-    image: mumble-screen-share/server:0.9.9
+    image: mumble-screen-share/server:0.9.10
     platform: linux/amd64
     build: .
     environment:
       MUMBLE_SCREEN_SHARE_ADVERTISE_ADDRESS: ${ADVERTISE_IPV4:?Set ADVERTISE_IPV4 in .env}
       MUMBLE_SCREEN_SHARE_PORT: ${SCREEN_SHARE_PORT:-64740}
+      MUMBLE_SCREEN_SHARE_MAX_EGRESS_KBPS: ${MUMBLE_SCREEN_SHARE_MAX_EGRESS_KBPS:-80000}
     ports:
       - "${BIND_IPV4:-0.0.0.0}:${VOICE_PORT:-64739}:64739/tcp"
       - "${BIND_IPV4:-0.0.0.0}:${VOICE_PORT:-64739}:64739/udp"
