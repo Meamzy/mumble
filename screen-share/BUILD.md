@@ -102,3 +102,5 @@ First build and package the Debian 12 amd64 server as described above. Then, fro
     python3 screen-share/scripts/Package-Docker.py releases/Mumble-Screen-Share-Server-0.9.10-debian-12-amd64.tar.gz
 
 The command verifies the server package and writes a Docker build ZIP and checksum in releases. Users extract the ZIP once and follow the [Docker setup guide](docker/README.md).
+
+For a packaging-only update, pass `--reuse-native-version` with the version of the verified Debian archive. The packager checks that the native source, dependencies, and CMake configuration match and records the original binary's version and source commit.

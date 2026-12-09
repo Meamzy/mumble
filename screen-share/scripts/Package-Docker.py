@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tarfile
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -15,17 +16,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('debian_package', type=Path)
     parser.add_argument('--output-dir', type=Path, help='override the default releases directory')
+    parser.add_argument('--reuse-native-version', help='reuse a verified Debian build when its source is unchanged')
     args = parser.parse_args()
     feature = Path(__file__).resolve().parents[1]
-    version = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))['version']
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+    release = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))
+    version = release['version']
+    native_version = args.reuse_native_version or version
+    if not all(re.fullmatch(r'\d+\.\d+\.\d+', value) for value in (version, native_version)):
         raise ValueError('Invalid release version')
 
     binary = args.debian_package.resolve(strict=True)
-    package_name = f'Mumble-Screen-Share-Server-{version}-debian-12-amd64'
+    package_name = f'Mumble-Screen-Share-Server-{native_version}-debian-12-amd64'
     checksum = binary.with_suffix('.gz.sha256')
     expected = checksum.read_text(encoding='ascii').split()
-    if binary.name != f'{package_name}.tar.gz' or expected != [sha256(binary.read_bytes()).hexdigest(), binary.name]:
+    archive_digest = sha256(binary.read_bytes()).hexdigest()
+    if binary.name != f'{package_name}.tar.gz' or expected != [archive_digest, binary.name]:
         raise ValueError('Expected the verified Debian amd64 server archive')
 
     entries = {}
@@ -42,10 +47,20 @@ def main():
                     entries[file] = content.read()
 
     manifest = json.loads(entries['version.json'])
-    if manifest['version'] != version or manifest['platform'] != 'debian-12-amd64':
-        raise ValueError('Unexpected server build version or platform')
+    native_metadata = {**release, 'version': native_version, 'platform': 'debian-12-amd64', 'component': 'server'}
+    if any(manifest.get(key) != value for key, value in native_metadata.items()):
+        raise ValueError('Unexpected server build metadata')
     if sha256(entries['mumble-server']).hexdigest() != manifest['files']['mumble-server']:
         raise ValueError('The server binary differs from its manifest')
+    if native_version != version:
+        source = manifest.get('sourceCommit', '')
+        if not re.fullmatch(r'[0-9a-f]{40}', source) or manifest.get('sourceTreeDirty', False):
+            raise ValueError('The previous build needs a clean source revision')
+        inputs = ['CMakeLists.txt', 'cmake', 'src', '3rdparty', '.gitmodules']
+        subprocess.run(['git', '-C', str(feature.parent), 'diff', '--quiet', '--ignore-submodules=none',
+                        source, '--', *inputs], check=True)
+        manifest.update(version=version, nativeBuildVersion=native_version, nativeArchiveSHA256=archive_digest)
+        entries['version.json'] = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
     checksums = ''.join(f'{sha256(data).hexdigest()}  {name}\n' for name, data in sorted(entries.items()))
     docker = feature / 'docker'
     config_files = ('Dockerfile', 'compose.yaml', 'entrypoint.sh', 'mumble-server.ini', '.env.example', '.dockerignore', 'README.md')
