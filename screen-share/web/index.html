@@ -26,11 +26,11 @@
         <option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
       </select>
     </div>
-    <select id="theme" class="theme-select" aria-label="Color theme" title="Match your Mumble theme">
+    <select id="theme" class="theme-select" aria-label="Color theme">
       <option value="dark">Dark</option><option value="lite">Lite</option><option value="system">System</option>
     </select>
   </div>
-  <p id="audio-note" class="audio-note">If the picker offers audio, turn it on there. System audio includes Mumble and other apps.</p>
+  <p id="audio-note" class="audio-note" hidden>If the picker offers audio, turn it on there. System audio includes Mumble and other apps.</p>
   <main>
     <aside class="channel-pane" aria-labelledby="channel-title">
       <div class="pane-title"><h1 id="channel-title">Channel</h1><span id="peer-count"></span></div>
@@ -39,15 +39,15 @@
           <thead><tr><th scope="col">User</th><th scope="col">Screen</th></tr></thead>
           <tbody id="people"></tbody>
         </table>
-        <p id="empty">No other users in this channel.</p>
+        <p id="empty" hidden>No other users in this channel.</p>
       </div>
     </aside>
     <div id="workspace" class="workspace">
       <section id="idle-pane" class="idle-pane" aria-labelledby="idle-title">
         <div>
           <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="7" width="38" height="27" rx="1"/><path d="M15 42h18M24 34v8"/></svg>
-          <h2 id="idle-title">No screen selected</h2>
-          <p id="idle-help">Share your screen, or choose Watch beside someone in the channel.</p>
+          <h2 id="idle-title">Not connected</h2>
+          <p id="idle-help" hidden></p>
         </div>
       </section>
       <section id="watch-section" class="video-pane" hidden aria-labelledby="watch-title">
@@ -104,7 +104,7 @@
   <footer class="statusbar">
     <span class="connection-status"><span id="connection-light" class="connection-light" aria-hidden="true"></span><span id="connection">Not connected</span></span>
     <span id="status" role="status" aria-live="polite">Join a Mumble channel to share.</span>
-    <button id="details" title="Show connection setup details">Details</button>
+    <button id="details" title="Connection details">Details</button>
   </footer>
   <dialog id="connection-dialog" aria-labelledby="details-title">
     <h2 id="details-title">Connection details</h2>

@@ -115,7 +115,7 @@ export async function prepareVideo(sourceTrack, { getWindowGeometry, onSourceSta
   }
   const isWindow = settings.displaySurface === 'window';
   const chooseAgain = isWindow
-    ? 'Could not identify the window’s client area. Choose the window again, or use fullscreen game or display mode.'
+    ? 'Could not identify the window’s client area. Choose the window again, or select its entire screen in the picker.'
     : 'No video frames arrived. Keep the source visible and choose the display again.';
   if (isWindow && typeof getWindowGeometry !== 'function') throw new Error(chooseAgain);
   const windowLabel = isWindow ? sourceTrack.label : '';

@@ -17,6 +17,7 @@
 #include <QSplitter>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolTip>
 #include <QWidget>
 #include <windows.h>
 
@@ -178,14 +179,10 @@ void addScreenSharePane(MainWindow *window) {
     auto *action = window->qmSelf->addAction(toolbarShareIcon(window->palette().color(QPalette::WindowText)),
                                              MainWindow::tr("Share Screen"));
     action->setCheckable(true);
-    action->setToolTip(MainWindow::tr("Show or hide screen sharing"));
+    action->setToolTip(MainWindow::tr("Choose a window or screen to share"));
     window->qtIconToolbar->addAction(action);
     QObject::connect(action, &QAction::triggered, host, [host, action] {
-        if (!host->isHidden()) {
-            setScreenSharePaneVisible(false);
-            return;
-        }
-        action->setChecked(false);
+        action->setChecked(!host->isHidden());
         mumble_screenShareRequestShareV1();
     });
     QObject::connect(host, &QObject::destroyed, window, [] {
@@ -225,6 +222,14 @@ extern "C" __declspec(dllexport) HWND __cdecl mumble_screenShareHostV1(BOOL reve
 
 extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareSetPaneVisibleV1(BOOL visible) {
     return setScreenSharePaneVisible(visible != FALSE) ? TRUE : FALSE;
+}
+
+extern "C" __declspec(dllexport) void __cdecl mumble_screenShareNoticeV1(const wchar_t *message) {
+    if (!screenShareWindow || !screenShareWindow->isVisible() || !message) return;
+    auto *anchor = screenShareWindow->qtIconToolbar->widgetForAction(screenShareAction);
+    if (!anchor || !anchor->isVisible()) anchor = screenShareWindow;
+    const auto position = anchor->mapToGlobal(QPoint(0, anchor->rect().bottom() + 1));
+    QToolTip::showText(position, QString::fromWCharArray(message), anchor, QRect(), 7000);
 }
 
 extern "C" __declspec(dllexport) BOOL __cdecl mumble_screenShareFullscreenV1(BOOL enabled) {

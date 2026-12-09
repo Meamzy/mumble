@@ -83,7 +83,7 @@ tr.watching button:disabled { opacity: 1; background: transparent; color: inheri
 #empty { padding: 10px 7px; margin: 0; color: var(--muted); font-size: 12px; }
 .workspace { display: grid; grid-template-rows: minmax(0, 1fr); border: 1px solid var(--border); background: var(--base); }
 .workspace.both { grid-template-rows: minmax(0, 1fr) minmax(100px, 28%); gap: 4px; background: var(--window); }
-.idle-pane { display: grid; place-items: center; padding: 20px; text-align: center; color: var(--muted); }
+.idle-pane { display: grid; place-items: safe center; min-height: 0; overflow: auto; padding: 15px; text-align: center; color: var(--muted); }
 .idle-pane svg { display: block; width: 43px; height: 43px; margin: 0 auto 12px; stroke: currentColor; fill: none; stroke-width: 1.5; opacity: .65; }
 .idle-pane h2 { font-weight: 400; font-size: 14px; }
 .idle-pane p { max-width: 290px; font-size: 12px; margin: 7px 0 0; }

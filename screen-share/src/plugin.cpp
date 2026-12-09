@@ -42,11 +42,15 @@ constexpr UINT RefreshMessage = WM_APP + 1, PacketMessage = WM_APP + 2,
                DisconnectMessage = WM_APP + 3, TrayMessage = WM_APP + 4, DockVisibilityMessage = WM_APP + 5,
                WatchMessage = WM_APP + 6, HostLayoutMessage = WM_APP + 7, VoiceMessage = WM_APP + 8,
                BrowserFailedMessage = WM_APP + 9, RequestShareMessage = WM_APP + 10;
+constexpr UINT_PTR PickerFocusTimer = 2;
+constexpr UINT PickerFocusIntervalMs = 50;
+constexpr uint64_t PickerFocusDeadlineMs = 1500;
 using ScreenShareHost = HWND(__cdecl *)(BOOL);
 using SetScreenShareLive = void(__cdecl *)(const unsigned *, unsigned);
 using ScreenShareDark = BOOL(__cdecl *)();
 using ScreenShareFullscreen = BOOL(__cdecl *)(BOOL);
 using ScreenSharePaneVisible = BOOL(__cdecl *)(BOOL);
+using ScreenShareNotice = void(__cdecl *)(const wchar_t*);
 using ScreenShareLocale = const char *(__cdecl *)();
 constexpr size_t PacketLimit = 900;
 constexpr size_t PacketQueueLimit = 64;
@@ -110,6 +114,8 @@ std::mutex packetQueueMutex;
 std::deque<Packet> packetQueue;
 struct State {
     HWND window = nullptr;
+    HWND pickerAnchor = nullptr;
+    HWND pickerReturnFocus = nullptr;
     bool alive = true, ready = false, connected = false, visible = true, stoppedAnnouncement = false;
     bool fullscreen = false;
     ScreenShareHost dockHost = nullptr;
@@ -117,6 +123,7 @@ struct State {
     ScreenShareDark screenShareDark = nullptr;
     ScreenShareFullscreen screenShareFullscreen = nullptr;
     ScreenSharePaneVisible screenSharePaneVisible = nullptr;
+    ScreenShareNotice screenShareNotice = nullptr;
     std::string locale;
     bool waitingForDock = false;
     bool serverRelay = false;
@@ -129,7 +136,9 @@ struct State {
     uint64_t epoch = 0, browserGeneration = 0, lastSend = 0;
     uint64_t browserDeadline = 0;
     uint64_t shareRequestDeadline = 0;
+    uint64_t pickerFocusDeadline = 0;
     std::optional<uint64_t> pageContextEpoch;
+    std::optional<uint64_t> pickerEpoch;
     uint64_t reopenBrowserAt = 0, lastBrowserRecovery = 0;
     bool relayRequested = false;
     bool recoveringBrowser = false;
@@ -228,17 +237,29 @@ const wchar_t* screenText(const wchar_t* english, const wchar_t* russian) {
     if (state && (state->locale == "ru" || state->locale.rfind("ru-", 0) == 0)) return russian;
     return english;
 }
+void shareNotice(const wchar_t* message) {
+    if (state && state->screenShareNotice) state->screenShareNotice(message);
+}
+void pickerFailureNotice() {
+    shareNotice(screenText(L"The screen picker could not open. Try Share Screen again.",
+                           L"Не удалось открыть окно выбора источника. Попробуйте снова нажать «Поделиться экраном»."));
+}
 void post(const json& message) {
     if (state && state->ready && state->web) state->web->PostWebMessageAsJson(wide(message.dump()).c_str());
 }
 void fail(const std::wstring& text) {
     if (!state) return;
+    if (state->shareRequestDeadline) {
+        state->shareRequestDeadline = 0;
+        shareNotice(text.c_str());
+    }
     state->error = text;
     state->browserDeadline = 0;
     trace("UI initialization failed");
     InvalidateRect(state->window, nullptr, TRUE);
     post({ {"type", "error"}, {"message", utf8(text.c_str())} });
 }
+bool restorePickerPlacement(bool restoreFocus);
 json context() {
     auto speakers = json::object();
     for (const auto& entry : state->speakers) speakers[std::to_string(entry.first)] = entry.second;
@@ -255,6 +276,10 @@ void invalidateScope() {
     if (state->setScreenShareLive) state->setScreenShareLive(nullptr, 0);
     state->pendingWatch.reset();
     state->shareRequestDeadline = 0;
+    if (state->pickerEpoch) {
+        state->pickerEpoch.reset();
+        restorePickerPlacement(true);
+    }
     state->pageContextEpoch.reset();
     state->speakers.clear();
     state->relayRequested = false;
@@ -312,6 +337,11 @@ void refresh(bool force = false, bool updateMembers = true) {
         state->speakers.clear();
         state->relayRequested = false;
         state->pendingWatch.reset();
+        state->shareRequestDeadline = 0;
+        if (state->pickerEpoch) {
+            state->pickerEpoch.reset();
+            restorePickerPlacement(true);
+        }
     }
     state->connected = connected; state->connection = connection; state->user = user; state->channel = channel;
     if (updateRoster) state->peers = std::move(peers);
@@ -387,11 +417,30 @@ void sendRelay(const json& message) {
 }
 void resizeBrowser() {
     if (state && state->controller) {
-        RECT bounds{}; GetClientRect(state->window, &bounds);
+        const auto host = state->pickerAnchor ? state->pickerAnchor : state->window;
+        RECT bounds{}; GetClientRect(host, &bounds);
         state->controller->put_Bounds(bounds);
-        state->controller->put_IsVisible(IsWindowVisible(state->window));
+        state->controller->put_IsVisible(IsWindowVisible(host));
         state->controller->NotifyParentWindowPositionChanged();
     }
+}
+void stopPickerFocusTimer() {
+    if (state->pickerFocusDeadline) {
+        KillTimer(state->window, PickerFocusTimer);
+        state->pickerFocusDeadline = 0;
+    }
+}
+void clearPickerPlacement(bool restoreFocus) {
+    stopPickerFocusTimer();
+    const auto anchor = state->pickerAnchor;
+    const auto previousFocus = state->pickerReturnFocus;
+    state->pickerAnchor = nullptr;
+    state->pickerReturnFocus = nullptr;
+    if (anchor) DestroyWindow(anchor);
+    if (!restoreFocus || !previousFocus || !IsWindowVisible(previousFocus)) return;
+    const auto owner = GetAncestor(state->window, GA_ROOT);
+    if (owner && GetAncestor(previousFocus, GA_ROOT) == owner &&
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == owner) SetFocus(previousFocus);
 }
 void setFullscreen(bool enabled) {
     if (!state || enabled == state->fullscreen) return;
@@ -437,11 +486,64 @@ void closeBrowser() {
     // Close destroys the page and its media tracks even if the script is unresponsive.
     if (state->controller) state->controller->Close();
     state->web.Reset(); state->controller.Reset();
+    clearPickerPlacement(state->alive && state->pickerEpoch.has_value());
+    state->pickerEpoch.reset();
     state->environment.Reset();
+}
+void closeBrowserWithError(const wchar_t* message) {
+    const bool requested = state && (state->shareRequestDeadline || state->pickerEpoch);
+    closeBrowser();
+    fail(message);
+    if (requested) shareNotice(message);
+}
+
+bool restorePickerPlacement(bool restoreFocus) {
+    if (state->pickerAnchor && state->controller) {
+        const auto result = state->controller->put_ParentWindow(state->window);
+        if (FAILED(result)) {
+            trace("Could not return WebView2 to the screen share pane " + std::to_string(result));
+            closeBrowser();
+            return false;
+        }
+    }
+    clearPickerPlacement(restoreFocus);
+    resizeBrowser();
+    return true;
+}
+
+bool preparePickerView() {
+    if (!state->controller) return false;
+    state->pickerReturnFocus = GetFocus();
+    if (!IsWindowVisible(state->window)) {
+        // The Windows picker needs an active browser owner. Use a single visible
+        // pixel in Mumble while the actual screen-share pane stays hidden.
+        const auto owner = GetAncestor(state->window, GA_ROOT);
+        if (!owner || owner == state->window || !IsWindowVisible(owner) || IsIconic(owner)) {
+            trace("No visible Mumble window to host the source picker");
+            return false;
+        }
+        const auto anchor = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"STATIC", nullptr,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            0, 0, 1, 1, owner, nullptr, module, nullptr);
+        if (!anchor) {
+            trace("Could not create the source picker anchor " + std::to_string(GetLastError()));
+            return false;
+        }
+        const auto result = state->controller->put_ParentWindow(anchor);
+        if (FAILED(result)) {
+            DestroyWindow(anchor);
+            trace("Could not attach WebView2 to the source picker anchor " + std::to_string(result));
+            return false;
+        }
+        state->pickerAnchor = anchor;
+    }
+    resizeBrowser();
+    return true;
 }
 
 void recoverBrowser(uint64_t generation) {
     if (!state || !state->alive || generation != state->browserGeneration) return;
+    const bool pickerRequested = state->shareRequestDeadline || state->pickerEpoch;
     if (state->relayRequested && state->connected) {
         sendRelay({{"epoch", std::to_string(state->epoch)},
             {"body", {{"id", "000000000000000000000000"}, {"mode", "stop"}}}});
@@ -459,33 +561,101 @@ void recoverBrowser(uint64_t generation) {
         fail(screenText(L"Screen sharing stopped. Reopen the pane to retry.",
                         L"Трансляция остановлена. Откройте панель снова, чтобы повторить попытку."));
     }
+    if (pickerRequested) pickerFailureNotice();
 }
 
 void showWindow(bool reveal);
-void dispatchPendingShare() {
-    if (!state || !state->shareRequestDeadline) return;
-    if (GetTickCount64() >= state->shareRequestDeadline || !state->connected) {
-        state->shareRequestDeadline = 0;
-        return;
-    }
-    if (!state->ready || state->pageContextEpoch != state->epoch || !state->web) return;
-    state->shareRequestDeadline = 0;
+void failPickerRequest() {
+    state->pickerEpoch.reset();
+    restorePickerPlacement(true);
+    pickerFailureNotice();
+}
+bool isPickerDocumentTrusted() {
     LPWSTR source = nullptr;
     state->web->get_Source(&source);
     const bool trusted = isEmbeddedDocument(source);
     CoTaskMemFree(source);
-    if (!trusted) return;
+    return trusted;
+}
+void dispatchFocusedPicker() {
+    if (!isPickerDocumentTrusted()) {
+        trace("Native share request rejected by the page origin check");
+        failPickerRequest();
+        return;
+    }
     // Transfer only the real Qt toolbar gesture to our local document. The
     // runtime still opens its native picker and grants capture after selection.
+    const std::weak_ptr<State> weak = state;
+    const auto generation = state->browserGeneration;
+    const auto epoch = state->epoch;
+    trace("Native share picker dispatch");
     const auto result = state->web->CallDevToolsProtocolMethod(L"Runtime.evaluate",
         LR"json({"expression":"window.mumbleRequestScreenShare()","userGesture":true})json",
         Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
-            [](HRESULT error, LPCWSTR response) -> HRESULT {
-                if (FAILED(error) || !response || wcsstr(response, L"\"exceptionDetails\""))
-                    trace("Native share request failed");
+            [weak, generation, epoch](HRESULT error, LPCWSTR response) -> HRESULT {
+                const auto active = weak.lock();
+                if (!active || !active->alive || active->browserGeneration != generation || active->pickerEpoch != epoch) return S_OK;
+                if (FAILED(error) || !response || wcsstr(response, L"\"exceptionDetails\"")) {
+                    trace("Native share picker dispatch failed " + std::to_string(error));
+                    failPickerRequest();
+                } else {
+                    trace("Native share picker dispatch accepted");
+                }
                 return S_OK;
             }).Get());
-    if (FAILED(result)) trace("Could not request the screen capture picker");
+    if (FAILED(result)) {
+        trace("Could not request the screen capture picker " + std::to_string(result));
+        failPickerRequest();
+    }
+}
+void tryPickerFocus() {
+    const auto active = state;
+    if (!active || !active->pickerFocusDeadline) return;
+    if (GetTickCount64() >= active->pickerFocusDeadline) {
+        trace("Native share picker focus timed out before dispatch");
+        failPickerRequest();
+        return;
+    }
+    if (!active->alive || !active->ready || !active->connected || active->pickerEpoch != active->epoch ||
+        !active->controller || !active->web) return;
+    const auto owner = GetAncestor(active->window, GA_ROOT);
+    const auto host = active->pickerAnchor ? active->pickerAnchor : active->window;
+    if (!owner || IsIconic(owner) || !IsWindowVisible(owner) || !IsWindowVisible(host)) return;
+    const auto generation = active->browserGeneration;
+    resizeBrowser();
+    const auto focus = active->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    if (state != active || !active->alive || active->browserGeneration != generation || !active->pickerFocusDeadline) return;
+    trace("Native share focus " + std::to_string(focus) + (active->pickerAnchor ? " anchored" : " pane"));
+    if (FAILED(focus)) return;
+    stopPickerFocusTimer();
+    dispatchFocusedPicker();
+}
+void dispatchPendingShare() {
+    if (!state || !state->shareRequestDeadline) return;
+    if (GetTickCount64() >= state->shareRequestDeadline || !state->connected) {
+        state->shareRequestDeadline = 0;
+        trace("Native share request expired before the picker opened");
+        pickerFailureNotice();
+        return;
+    }
+    if (!state->ready || state->pageContextEpoch != state->epoch || !state->web) return;
+    state->shareRequestDeadline = 0;
+    if (!isPickerDocumentTrusted()) {
+        trace("Native share request rejected by the page origin check");
+        pickerFailureNotice();
+        return;
+    }
+    state->pickerEpoch = state->epoch;
+    if (!preparePickerView()) {
+        failPickerRequest();
+        return;
+    }
+    // Let Windows and WebView2 process the new parent and visibility before moving focus.
+    state->pickerFocusDeadline = GetTickCount64() + PickerFocusDeadlineMs;
+    if (!SetTimer(state->window, PickerFocusTimer, PickerFocusIntervalMs, nullptr)) {
+        trace("Could not schedule native share picker focus " + std::to_string(GetLastError()));
+        failPickerRequest();
+    }
 }
 
 void createController(const std::shared_ptr<State>& current) {
@@ -509,8 +679,11 @@ void createController(const std::shared_ptr<State>& current) {
             UINT32 browserProcess = 0;
             if (s->web) s->web->get_BrowserProcessId(&browserProcess);
             trace("Browser PID " + std::to_string(browserProcess));
-            if (!s->web) { closeBrowser(); fail(screenText(L"Could not create the screen sharing browser.",
-                L"Не удалось запустить браузер для трансляции.")); return S_OK; }
+            if (!s->web) {
+                closeBrowserWithError(screenText(L"Could not create the screen sharing browser.",
+                                                L"Не удалось запустить браузер для трансляции."));
+                return S_OK;
+            }
             EventRegistrationToken resourceToken{};
             ComPtr<ICoreWebView2_22> resourceFiltering;
             const auto filter = SUCCEEDED(s->web.As(&resourceFiltering))
@@ -524,9 +697,8 @@ void createController(const std::shared_ptr<State>& current) {
                     return serveResource(args, active->environment.Get());
                 }).Get(), &resourceToken);
             if (FAILED(filter) || FAILED(resourceGuard)) {
-                closeBrowser();
-                fail(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
-                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
+                closeBrowserWithError(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
+                                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
                 return S_OK;
             }
             trace("Embedded DLL resources registered");
@@ -603,12 +775,15 @@ void createController(const std::shared_ptr<State>& current) {
             if (SUCCEEDED(s->web.As(&captureView))) {
                 // This gate leaves source selection and shared audio in the runtime's picker.
                 screenCaptureGuard = captureView->add_ScreenCaptureStarting(Callback<ICoreWebView2ScreenCaptureStartingEventHandler>(
-                    [](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args) -> HRESULT {
+                    [weak, generation](ICoreWebView2*, ICoreWebView2ScreenCaptureStartingEventArgs* args) -> HRESULT {
+                        const auto active = weak.lock();
+                        if (!active || !active->alive || active->browserGeneration != generation) return args->put_Cancel(TRUE);
                         ComPtr<ICoreWebView2FrameInfo> frame;
                         LPWSTR source = nullptr;
                         if (SUCCEEDED(args->get_OriginalSourceFrameInfo(&frame)) && frame) frame->get_Source(&source);
                         const bool trusted = isEmbeddedDocument(source);
                         CoTaskMemFree(source);
+                        if (active->pickerEpoch) trace(trusted ? "Native share picker requested" : "Native share picker origin blocked");
                         return trusted ? S_OK : args->put_Cancel(TRUE);
                     }).Get(), &eventToken);
             }
@@ -650,8 +825,18 @@ void createController(const std::shared_ptr<State>& current) {
                         }
                         if (!active->ready) return S_OK;
                         if (message["type"] == "paneReady" && message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
+                            trace("Screen share pane context ready");
                             active->pageContextEpoch = active->epoch;
                             dispatchPendingShare();
+                        }
+                        if (message["type"] == "pickerResult" && active->pickerEpoch == active->epoch &&
+                            message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
+                            const auto outcome = message.value("outcome", std::string{});
+                            if (outcome == "shown" || outcome == "closed" || outcome == "failed") {
+                                trace("Native share picker settled " + outcome);
+                                active->pickerEpoch.reset();
+                                if (!restorePickerPlacement(outcome != "shown") || outcome == "failed") pickerFailureNotice();
+                            }
                         }
                         if (message["type"] == "paneVisibility" && active->screenSharePaneVisible &&
                             message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
@@ -686,9 +871,8 @@ void createController(const std::shared_ptr<State>& current) {
                 }).Get(), &eventToken);
             if (FAILED(navigationGuard) || FAILED(frameGuard) || FAILED(popupGuard) || FAILED(permissionGuard) ||
                 FAILED(screenCaptureGuard) || FAILED(messageBridge)) {
-                closeBrowser();
-                fail(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
-                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
+                closeBrowserWithError(screenText(L"Could not isolate the screen sharing page. Update WebView2 and restart Mumble.",
+                                                L"Не удалось изолировать панель трансляции. Обновите WebView2 и перезапустите Mumble."));
                 return S_OK;
             }
             resizeBrowser();
@@ -723,7 +907,11 @@ void openBrowser() {
     trace("openBrowser");
     if (!state || state->ready || state->browserDeadline) return;
     state->reopenBrowserAt = 0;
-    if (state->controller) closeBrowser();
+    if (state->controller) {
+        const auto shareRequest = state->shareRequestDeadline;
+        closeBrowser();
+        state->shareRequestDeadline = shareRequest;
+    }
     state->error = screenText(L"Opening screen sharing...", L"Открытие панели трансляции…");
     state->browserDeadline = GetTickCount64() + 12000;
     InvalidateRect(state->window, nullptr, TRUE);
@@ -797,14 +985,15 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     try {
         switch (message) {
         case WM_TIMER:
+            if (wParam == PickerFocusTimer) { tryPickerFocus(); return 0; }
             if (state && state->waitingForDock) showWindow(false);
             if (state && state->browserDeadline && GetTickCount64() >= state->browserDeadline) {
-                closeBrowser();
-                fail(screenText(L"Screen sharing did not open. Click Share Screen in Mumble to retry.",
-                                L"Не удалось открыть трансляцию. Нажмите «Поделиться экраном» в Mumble, чтобы повторить попытку."));
+                closeBrowserWithError(screenText(L"Screen sharing did not open. Click Share Screen in Mumble to retry.",
+                                                L"Не удалось открыть трансляцию. Нажмите «Поделиться экраном» в Mumble, чтобы повторить попытку."));
             }
             if (state && state->reopenBrowserAt && GetTickCount64() >= state->reopenBrowserAt) openBrowser();
             refresh();
+            dispatchPendingShare();
             if (state && state->stoppedAnnouncement && GetTickCount64() - state->lastSend >= 1000) {
                 sendPacket({ {"epoch", std::to_string(state->epoch)}, {"recipient", nullptr},
                     {"packet", "{\"v\":1,\"t\":\"p\",\"s\":\"\"}"} });
@@ -812,14 +1001,21 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
             return 0;
         case RefreshMessage: refresh(wParam != 0); return 0;
-        case RequestShareMessage:
+        case RequestShareMessage: {
+            if (!state || !state->dockHost) return 0;
+            trace("Native share toolbar clicked");
             refresh();
-            if (state && state->dockHost && state->connected) {
-                state->shareRequestDeadline = GetTickCount64() + 12000;
-                showWindow(false);
-                dispatchPendingShare();
+            if (!state->connected) {
+                shareNotice(screenText(L"Join a Mumble channel to share.", L"Чтобы начать трансляцию, войдите в канал Mumble."));
+                return 0;
             }
+            if (state->pickerEpoch || state->shareRequestDeadline) return 0;
+            state->shareRequestDeadline = GetTickCount64() + 12000;
+            showWindow(false);
+            if (!state->ready && !state->browserDeadline && state->shareRequestDeadline) openBrowser();
+            dispatchPendingShare();
             return 0;
+        }
         case DisconnectMessage:
             if (state && state->connection == static_cast<mumble_connection_t>(wParam)) invalidateScope();
             return 0;
@@ -896,7 +1092,7 @@ extern "C" void __cdecl mumble_screenShareRequestShareV1() {
 }
 
 MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAPIVersion() { return {1, 2, 0}; }
-MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 6}; }
+MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 7}; }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getName() { return wrap("Mumble Screenshare"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAuthor() { return wrap("Mumble Screenshare contributors"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getDescription() {
@@ -947,6 +1143,8 @@ MUMBLE_PLUGIN_EXPORT mumble_error_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_init
             GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareFullscreenV1"));
         state->screenSharePaneVisible = reinterpret_cast<ScreenSharePaneVisible>(
             GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareSetPaneVisibleV1"));
+        state->screenShareNotice = reinterpret_cast<ScreenShareNotice>(
+            GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareNoticeV1"));
         if (const auto locale = reinterpret_cast<ScreenShareLocale>(
                 GetProcAddress(GetModuleHandleW(nullptr), "mumble_screenShareLocaleV1"))) {
             if (const auto name = locale(); name && *name) state->locale = name;

@@ -5003,6 +5003,10 @@ The setting only applies for new messages, the already shown ones will retain th
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Choose a window or screen to share</source>
+        <translation>Выберите окно или экран для трансляции</translation>
+    </message>
+    <message>
         <source>Share Screen</source>
         <translation>Поделиться экраном</translation>
     </message>

@@ -1,8 +1,4 @@
-"""Live, loopback-only demo: stock server and two real Mumble clients.
-
-Run through the persistent command sandbox. Remove build/local-demo-mode to use
-the normal native smoke test again. Touch the printed stop-demo file to stop.
-"""
+"""Set up a desktop session or validate native screen sharing over loopback."""
 import base64
 import ctypes
 from ctypes import wintypes
@@ -61,9 +57,14 @@ def capture_source_window(pid):
             if name.value == 'MumbleCaptureTest': windows.append(window)
         return True
 
-    USER32.EnumWindows(top, 0)
-    assert len(windows) == 1, 'Expected one native capture fixture window'
-    return windows[0]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        USER32.EnumWindows(top, 0)
+        if windows:
+            assert len(windows) == 1, 'Expected one native capture fixture window'
+            return windows[0]
+        time.sleep(.05)
+    raise AssertionError('The native capture fixture window did not appear')
 
 
 CAPTURE_EDGES = """(() => {
@@ -173,6 +174,7 @@ def native_user_labels(pid, click_toolbar=False):
     return subprocess.check_output(['powershell.exe', '-NoProfile', '-Command', script],
                                    encoding='utf-8', timeout=12).splitlines()
 
+
 def certificate(directory, name):
     key, cert, identity = (directory / (name + suffix) for suffix in ('.key', '.pem', '.p12'))
     subprocess.run([OPENSSL, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
@@ -188,15 +190,46 @@ def free_port(preferred=0):
         except OSError: sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
 
-def write_client_launcher(work, name, version, port):
+def create_session_directory(build, version, desktop):
+    base = build / 'sessions'
+    if desktop:
+        parent = base / 'desktop'
+        parent.mkdir(parents=True, exist_ok=True)
+        work = parent / version
+        try:
+            work.mkdir()
+            return work
+        except FileExistsError:
+            pass
+    else:
+        parent = base / 'validation' / version
+        parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    suffix = f'{stamp}-{uuid.uuid4().hex[:8]}'
+    work = parent / (f'{version}-{suffix}' if desktop else suffix)
+    work.mkdir()
+    return work
+
+
+def publish_session(build, work, desktop):
+    pointers = ('desktop-session.txt', 'current-demo.txt') if desktop else ('validation-session.txt',)
+    for name in pointers:
+        target = build / name
+        temporary = target.with_suffix(f'.{uuid.uuid4().hex}.tmp')
+        temporary.write_text(str(work), encoding='utf-8')
+        temporary.replace(target)
+
+
+def write_client_launcher(work, package, name, version, port):
+    client = os.path.relpath(package / 'mumble.exe', work).replace('%', '%%')
     (work / f'Launch {name}.cmd').write_text(
         '@echo off\n'
-        'setlocal\n'
+        'setlocal DisableDelayedExpansion\n'
         f'set "WEBVIEW2_USER_DATA_FOLDER=%~dp0{name}\\WebView2"\n'
         'set "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--allow-loopback-in-peer-connection"\n'
         'set "MUMBLE_SCREENSHARE_DEVTOOLS="\n'
         f'set "MUMBLE_SCREENSHARE_TRACE_FILE=%~dp0{name}\\screen-share.log"\n'
-        f'start "" "%~dp0..\\mumble.exe" --multiple --config "%~dp0{name}\\mumble.json" '
+        f'start "" "%~dp0{client}" --multiple --config "%~dp0{name}\\mumble.json" '
         f'--default-certificate-dir "%~dp0{name}" '
         f'--window-title-ext "Screen Share {version} - {name}" "mumble://{name}@127.0.0.1:{port}/"\n',
         encoding='ascii', newline='\r\n')
@@ -214,7 +247,7 @@ def write_client_profile(profile, name, port, digest, *, deaf, plugins=None):
         'settings_version': 1, 'mumble_has_quit_normally': True,
         'certificate': base64.b64encode(identity_file.read_bytes()).decode(),
         'misc': {'database_location': database.as_posix(), 'audio_wizard_has_been_shown': True},
-        'audio': {'mute': True, 'deaf': deaf},
+        'audio': {'mute': True, 'deaf': deaf, 'mute_cue_popup_shown': True, 'play_mute_cue': False},
         'update': {'check_for_updates': False, 'check_for_plugin_updates': False, 'auto_update_plugins': False},
         'ui': {'send_usage_statistics': False},
         'plugins': plugins if plugins is not None else {}}))
@@ -414,25 +447,24 @@ def constrain_media_paths(page, media_port, unreachable_port):
     })""" + f'({json.dumps({"mediaPort": media_port, "unreachablePort": unreachable_port})})')
 
 
-def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False):
+def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False, hold_open=True):
     identity = subprocess.check_output(['whoami'], text=True).strip()
     if 'codexsandbox' not in identity.lower(): raise RuntimeError('Live demo must remain in the command sandbox')
     release = json.loads((ROOT / 'preview' / 'version.json').read_text(encoding='utf-8')) if preview else None
-    package = ROOT / 'build' / f"{release['name']} {release['version']}" if preview else ROOT / 'dist'
+    build = ROOT / 'build'
+    package = build / f"{release['name']} {release['version']}" if preview else ROOT / 'dist'
     if preview:
         manifest = json.loads((package / 'version.json').read_text(encoding='utf-8'))
-        for name in {'mumble.exe', 'mumble-server.exe'} | manifest['files'].keys():
-            if hashlib.sha256((package / name).read_bytes()).hexdigest().upper() != manifest['files'][name]:
+        files = manifest['files']
+        required = {'mumble.exe', 'mumble-server.exe', 'renamenoise.dll', 'speexdsp.dll'}
+        if not required.issubset(files):
+            raise RuntimeError('Preview manifest is missing required binaries')
+        for name, expected in files.items():
+            if Path(name).name != name or hashlib.sha256((package / name).read_bytes()).hexdigest().upper() != expected:
                 raise RuntimeError(f'Preview binary does not match version.json: {name}')
-        work = package / ('Desktop session' if desktop_clients else 'Local session')
-        if work.exists():
-            history = package / 'Previous sessions'
-            history.mkdir(exist_ok=True)
-            work.rename(history / time.strftime('%Y%m%d-%H%M%S'))
-    else:
-        work = ROOT / 'build' / ('live-demo-' + uuid.uuid4().hex[:8])
-    work.mkdir()
-    (ROOT / 'build' / 'current-demo.txt').write_text(str(work))
+    work = create_session_directory(build, release['version'] if preview else 'standalone-plugin', desktop_clients)
+    if not desktop_clients:
+        publish_session(build, work, desktop=False)
     processes, logs, pages = [], [], []
     blackhole = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if preview and not desktop_clients else None
     if blackhole: blackhole.bind(('127.0.0.1', 0))
@@ -443,7 +475,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         return process
     try:
         server = package / 'mumble-server.exe' if preview else extract_server(work)
-        port = free_port(64739)
+        port = free_port(64739 if hold_open else 0)
         key, cert, _, digest = certificate(work, 'LocalMumbleDemo')
         welcome = ('Share a window from Sharer, then watch it from Viewer.' if desktop_clients
                    else 'Alice shares a sample window. Choose Watch in the Screen share panel.')
@@ -454,7 +486,9 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             f'welcometext="{welcome}"',
             f'database={work.as_posix()}/server.sqlite', f'sslCert={cert.as_posix()}',
             f'sslKey={key.as_posix()}', f'logfile={work.as_posix()}/server.log']))
-        server_env = dict(os.environ, MUMBLE_SCREEN_SHARE_PORT=str(media_port)) if preview else None
+        server_env = dict(os.environ, MUMBLE_SCREEN_SHARE_PORT=str(media_port),
+                          MUMBLE_SCREEN_SHARE_BIND_ADDRESS='127.0.0.1',
+                          MUMBLE_SCREEN_SHARE_ADVERTISE_ADDRESS='127.0.0.1') if preview else None
         server_process = launch([str(server), '-fg', '-ini', str(config)], work, server_env)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
@@ -470,11 +504,12 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 profile = work / name
                 profile.mkdir()
                 write_client_profile(profile, name, port, digest, deaf=False)
-                write_client_launcher(work, name, release['version'], port)
+                write_client_launcher(work, package, name, release['version'], port)
             (work / 'Launch Both.cmd').write_text(
                 '@echo off\ncall "%~dp0Launch Sharer.cmd"\ncall "%~dp0Launch Viewer.cmd"\n',
                 encoding='ascii', newline='\r\n')
             (work / 'processes.json').write_text(json.dumps({'server': server_process.pid}))
+            publish_session(build, work, desktop=True)
             print(f'DESKTOP SESSION READY: {work / "Launch Both.cmd"}', flush=True)
             while not (work / 'stop-demo').exists() and server_process.poll() is None:
                 time.sleep(.5)
@@ -485,9 +520,17 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         source_args = [str(fixtures / 'Release' / 'capture_window.exe')]
         if preview: source_args.append('--measure-motion')
         source = launch(source_args, work, log_name='capture.log')
+        source_title = 'Mumble-Screenshare-Test-Source'
+        if preview:
+            source_window = capture_source_window(source.pid)
+            source_title += '-' + uuid.uuid4().hex[:12]
+            assert USER32.SetWindowTextW(wintypes.HWND(source_window), source_title)
+            title = ctypes.create_unicode_buffer(128)
+            USER32.GetWindowTextW(wintypes.HWND(source_window), title, len(title))
+            assert title.value == source_title, 'Cannot verify the exact test capture target'
         clients = []
         stock_client = None
-        for name in (['Alice', 'Bob', 'Carol', 'David', 'Viewer', 'Stock client'] if preview else ['Alice', 'Bob']):
+        for name in (['Alice', 'Bob', 'Carol', 'David', 'Stock client'] if preview else ['Alice', 'Bob']):
             profile = work / name; profile.mkdir()
             hashes = set()
             if not preview:
@@ -499,7 +542,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 hashes = {hashlib.sha1(path.encode()).hexdigest() for path in [dll, dll[0].lower() + dll[1:]]}
             plugins = {h: {'path': dll, 'enabled': name != 'Stock client', 'positional_data_enabled': False,
                            'keyboard_monitoring_allowed': True} for h in hashes}
-            client_config = write_client_profile(profile, name, port, digest, deaf=name != 'Viewer', plugins=plugins)
+            client_config = write_client_profile(profile, name, port, digest, deaf=True, plugins=plugins)
             debug_port = free_port()
             environment = os.environ.copy()
             environment['WEBVIEW2_USER_DATA_FOLDER'] = str(profile / 'webview-profile')
@@ -511,15 +554,12 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 f'--single-process --in-process-gpu {audio_option}'
                 '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding '
                 '--allow-loopback-in-peer-connection --disable-features=WebRtcHideLocalIpsWithMdns '
-                '--auto-select-desktop-capture-source=Mumble-Screenshare-Test-Source')
+                f'--auto-select-desktop-capture-source={source_title}')
             executable = str(package / 'mumble.exe') if preview else r'C:\Program Files\Mumble\client\mumble.exe'
             if name == 'Stock client':
                 stock_client = launch([r'C:\Program Files\Mumble\client\mumble.exe', '--multiple', '--config', str(client_config),
                                        '--default-certificate-dir', str(profile), '--window-title-ext', 'Compatibility check',
                                        f'mumble://Stock@127.0.0.1:{port}/'], profile, environment)
-                continue
-            if preview and name == 'Viewer':
-                write_client_launcher(work, name, release['version'], port)
                 continue
             client = launch([executable, '--multiple', '--config', str(client_config),
                              '--default-certificate-dir', str(profile), '--window-title-ext', f"Screen Share {release['version']} - {name}" if preview else 'Local demo ' + name,
@@ -547,9 +587,9 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             print(f'PASS: {name} real client connected, native plugin sees both users', flush=True)
         if preview:
             preview_start = time.monotonic()
-            source_window = capture_source_window(source.pid)
             alice_panel = docked_panel(clients[0][0].pid)
             assert not USER32.IsWindowVisible(alice_panel), 'The native pane should start hidden'
+            pages[0].evaluate(f"window.__fixtureTrackLabel = 'window:{source_window}:0'")
             pages[0].evaluate("""(() => {
                 window.__demoCancelPicker = true;
                 const Processor = window.MediaStreamTrackProcessor;
@@ -586,9 +626,18 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                         });
                     }
                     const audio = new AudioContext();
+                    window.__demoCaptureStage = 'requesting fixture video';
                     const display = await original({ ...options, audio: false });
-                    window.__demoSurface = display.getVideoTracks()[0].getSettings().displaySurface;
+                    const video = display.getVideoTracks()[0];
+                    window.__demoSurface = video?.getSettings().displaySurface;
+                    if (window.__demoSurface !== 'window' || video.label !== window.__fixtureTrackLabel) {
+                        display.getTracks().forEach(track => track.stop());
+                        void audio.close();
+                        throw new Error('The picker returned a different capture source; stopped before publishing.');
+                    }
+                    window.__demoCaptureStage = 'starting test audio';
                     await audio.resume();
+                    window.__demoCaptureStage = 'fixture video and test audio ready';
                     const oscillator = audio.createOscillator();
                     const gain = audio.createGain();
                     const destination = audio.createMediaStreamDestination();
@@ -638,8 +687,15 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             pages[0].wait("!document.querySelector('#share').disabled")
             assert not USER32.IsWindowVisible(alice_panel) and pages[0].evaluate("!document.querySelector('#preview').srcObject")
             print('PASS: native Share Screen requests capture with a gesture and cancellation leaves the split closed', flush=True)
+            def start_fixture_capture():
+                # The modal Windows picker is verified separately on the desktop.
+                # The single-process sandbox exercises real capture from a visible pane.
+                assert USER32.PostMessageW(wintypes.HWND(alice_panel), 0x8000 + 5, 1, 0)
+                pages[0].wait("!document.hidden && innerWidth >= 300", timeout=8)
+                pages[0].evaluate("document.querySelector('#share').click()", gesture=True)
+            print('Playback verification uses the visible pane and the exact generated fixture.', flush=True)
             preview_start = time.monotonic()
-            native_user_labels(clients[0][0].pid, click_toolbar=True)
+            start_fixture_capture()
         test_audio = not preview and (ROOT / 'build' / 'audio-demo-mode').exists()
         if not preview:
             pages[0].evaluate(f"document.querySelector('#sound').checked = {str(test_audio).lower()}")
@@ -812,11 +868,37 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             assert restored.bottom - restored.top == initial.bottom - initial.top
             assert bob.evaluate("document.querySelector('#remote').videoWidth > 0")
             print('PASS: borderless fullscreen overlays sharing and speaking, audio controls work, and Escape restores the split', flush=True)
-            native_user_labels(clients[1][0].pid, click_toolbar=True)
-            bob.wait("document.hidden", timeout=8)
-            native_user_labels(clients[1][0].pid, click_toolbar=True)
-            bob.wait("!document.hidden && document.querySelector('#remote').videoWidth > 0", timeout=8)
-            print('PASS: the toolbar button hides and reopens the split with the live stream', flush=True)
+            bob.evaluate("""(() => {
+                const devices = navigator.mediaDevices;
+                const original = devices.getDisplayMedia;
+                const remote = document.querySelector('#remote');
+                const picker = window.__watchPicker = {
+                    stream: remote.srcObject,
+                    restore: () => { devices.getDisplayMedia = original; }
+                };
+                devices.getDisplayMedia = () => new Promise((_, reject) => {
+                    picker.dismiss = () => {
+                        picker.framesAtDismiss = remote.getVideoPlaybackQuality().totalVideoFrames;
+                        reject(new DOMException('Picker dismissed.', 'NotAllowedError'));
+                    };
+                });
+            })()""")
+            try:
+                native_user_labels(clients[1][0].pid, click_toolbar=True)
+                bob.wait("typeof window.__watchPicker.dismiss === 'function'", timeout=10)
+                watch_visible = """!document.hidden && !document.querySelector('#watch-section').hidden &&
+                    document.querySelector('#remote').srcObject === window.__watchPicker.stream &&
+                    !document.querySelector('#preview').srcObject &&
+                    window.__demoPCs.length === 1 && window.__demoPCs[0].connectionState === 'connected'"""
+                assert USER32.IsWindowVisible(panel) and bob.evaluate(watch_visible)
+                bob.evaluate("window.__watchPicker.dismiss()")
+                bob.wait("document.querySelector('#status').textContent === 'No source was shared.'")
+                bob.wait(watch_visible + """ && document.querySelector('#remote').getVideoPlaybackQuality().totalVideoFrames >
+                    window.__watchPicker.framesAtDismiss""", timeout=8)
+                assert USER32.IsWindowVisible(panel), 'Dismissing the picker hid the live stream'
+            finally:
+                bob.evaluate("window.__watchPicker.restore(); delete window.__watchPicker")
+            print('PASS: dismissing the toolbar picker while watching keeps the same stream playing in the visible pane', flush=True)
             for height, fps in ((480, 24), (1080, 30)):
                 pages[0].evaluate(f"""(() => {{
                     const resolution = document.querySelector('#resolution');
@@ -923,7 +1005,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             assert not USER32.IsWindowVisible(docked_panel(clients[0][0].pid)), 'Stopping should close the share split'
             USER32.PostMessageW(source_window, 0x8000 + 21, 1, 0)
             source_bounds = wait_for_fullscreen_source(source_window)
-            native_user_labels(clients[0][0].pid, click_toolbar=True)
+            start_fixture_capture()
             pages[0].wait("!document.querySelector('#preview-section').hidden", timeout=25)
             assert pages[0].evaluate("window.__demoSurface === 'window'")
             bob.wait("""(() => {
@@ -995,9 +1077,15 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                                                      'serverOnlyIceTested': preview,
                                                      'framedWindowChromeRemoved': preview, 'fullscreenWindowCaptured': preview,
                                                      'coveredWindowCaptured': preview, 'minimizedWindowHeldFrame': preview,
-                                                     'pickerBeforePane': preview, 'liveCaptureLimits': preview, 'paneClosedOnStop': preview,
+                                                     'mockPickerCanceledBeforePane': preview,
+                                                     'nativeWindowsPickerVerified': False,
+                                                     'fixtureCaptureStart': 'visible media pane' if preview else 'plugin window',
+                                                     'liveCaptureLimits': preview, 'paneClosedOnStop': preview,
                                                      'audioRequested': test_audio or preview, 'nativeAudioCaptured': bool(native_audio_tracks) and not generated_audio,
                                                      'generatedTestAudio': generated_audio, 'decodedAudioReceived': audio_received}))
+        if not hold_open:
+            print(f'VALIDATION COMPLETE. Results: {work / "result.json"}', flush=True)
+            return
         print(f'LIVE DEMO OPEN. Connect: mumble://Preview@127.0.0.1:{port}/\nARTIFACTS: {work}\nTo stop, create: {work / "stop-demo"}', flush=True)
         while not (work / 'stop-demo').exists() and server_process.poll() is None:
             time.sleep(.5)
@@ -1007,6 +1095,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             try:
                 diagnostic = page.evaluate("""(() => ({
                     status: document.querySelector('#status').textContent,
+                    captureStage: window.__demoCaptureStage,
                     watch: document.querySelector('#watch-status').textContent,
                     audio: document.querySelector('#capture-audio').textContent,
                     errors: window.__demoErrors,

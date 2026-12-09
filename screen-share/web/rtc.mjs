@@ -87,8 +87,8 @@ export function receivedVideo(stat, previous) {
     packetsLost: stat.packetsLost, jitterMs: Number.isFinite(stat.jitter) ? Math.round(stat.jitter * 1000) : undefined };
 }
 export function setupFailure(entry, config) {
-  if (!entry.requestAcknowledged) return 'The screen request was not acknowledged through Mumble. Check that the sharer is still connected with the plugin enabled.';
-  if (!entry.pc) return 'The sharer acknowledged the request but has not sent a connection offer. Check the sharer’s plugin for an error.';
+  if (!entry.requestAcknowledged) return 'The screen request was not acknowledged through Mumble. Check that the sharer is still connected.';
+  if (!entry.pc) return 'The sharer acknowledged the request but has not sent a connection offer. Check the connection details on both clients.';
   if (!entry.answerAcknowledged) return 'Connection setup did not finish through Mumble. Check the connection details on both clients.';
   return hasTurn(config)
     ? 'No video path connected. Check the configured TURN service, credentials and client network access.'

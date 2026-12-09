@@ -10,29 +10,24 @@ const russian = {
   "Choose a screen or window to share": "Выбрать экран или окно для демонстрации",
   "Share screen": "Поделиться экраном",
   "Stop sharing": "Завершить демонстрацию",
-  "Quality:": "Качество:",
-  "Requested resolution and frame rate": "Желаемое разрешение и частота кадров",
-  "1080p · 30 fps": "1080p · 30 кадр/с",
-  "Capture source": "Источник захвата",
-  "For a fullscreen game, select the display it runs on": "Для полноэкранной игры выберите монитор, на котором она запущена",
-  "Window": "Окно",
-  "Fullscreen game": "Полноэкранная игра",
-  "Request audio from the source you choose in the capture picker.": "Запросить звук у источника, выбранного для демонстрации.",
   "Share audio": "Передавать звук",
   "Color theme": "Цветовая тема",
-  "Match your Mumble theme": "Выбрать тему оформления Mumble",
   "Dark": "Тёмная",
   "Lite": "Светлая",
   "System": "Системная",
-  "Enable audio in the capture picker. Sharing PC audio includes Mumble and other apps.": "Включите звук при выборе источника. При передаче системного звука зрители услышат Mumble и другие приложения.",
   "Channel": "Канал",
   "Channel users and screen shares": "Участники канала и их трансляции",
   "User": "Участник",
   "Screen": "Экран",
   "No other users in this channel.": "В канале больше никого нет.",
-  "No screen selected": "Трансляция не выбрана",
-  "Share your screen, or choose Watch beside someone in the channel.": "Поделитесь экраном или нажмите «Смотреть» рядом с именем участника канала.",
-  "Choose Share screen, or right-click someone sharing in the channel and choose Watch Screen Share.": "Нажмите «Поделиться экраном» или щёлкните правой кнопкой по имени ведущего в канале и выберите «Смотреть трансляцию».",
+  "Choose a window or screen": "Выберите окно или экран",
+  "Starting screen sharing…": "Запуск демонстрации экрана…",
+  "Screen shares available": "Доступны трансляции",
+  "No one is sharing": "Сейчас никто не делится экраном",
+  "Right-click a user marked Live and choose Watch Screen Share.": "Щёлкните правой кнопкой мыши по участнику с отметкой «В эфире» и выберите «Смотреть трансляцию».",
+  "Choose Watch next to the screen you want to view.": "Нажмите «Смотреть» рядом с нужной трансляцией.",
+  "Join a Mumble channel before sharing your screen.": "Войдите в канал Mumble, чтобы поделиться экраном.",
+  "No source was shared.": "Источник для трансляции не выбран.",
   "Watching": "Просмотр",
   "Live screen share": "Трансляция экрана",
   "Double-click for full screen. Right-click or press Shift+F10 for stream volume.": "Двойной щелчок открывает полноэкранный режим. Чтобы изменить громкость трансляции, щёлкните правой кнопкой или нажмите Shift+F10.",
@@ -64,7 +59,6 @@ const russian = {
   "Your screen": "Ваш экран",
   "Not connected": "Нет подключения",
   "Join a Mumble channel to share.": "Войдите в канал Mumble, чтобы поделиться экраном.",
-  "Show connection setup details": "Показать сведения о подключении",
   "Details": "Подробнее",
   "Connection details": "Сведения о подключении",
   "Connection report": "Отчёт о подключении",
@@ -90,9 +84,7 @@ const russian = {
   "Cancel": "Отмена",
   "Ready": "Готов",
   "Ready.": "Готово.",
-  "Not detected": "Не обнаружено",
-  "Plugin is ready; this user is not sharing.": "Модуль готов. Участник сейчас не ведёт трансляцию.",
-  "No plugin announcement received from this user yet.": "Участник ещё не сообщил о поддержке демонстрации экрана.",
+  "Not sharing": "Без трансляции",
   "Watch": "Смотреть",
   "Connecting…": "Подключение…",
   "Watch {name}'s screen": "Смотреть трансляцию участника {name}",
@@ -146,7 +138,7 @@ const russian = {
   "Sending connection reply…": "Отправка ответа на запрос подключения…",
   "Messages exchanged; checking the network path…": "Обмен сообщениями завершён. Проверка сетевого соединения…",
   "Press Ctrl+C to copy the selected report.": "Нажмите Ctrl+C, чтобы скопировать выделенный отчёт.",
-  "Open this panel from the Mumble Screenshare plugin.": "Откройте эту панель из модуля демонстрации экрана Mumble.",
+  "Open screen sharing from Mumble.": "Откройте демонстрацию экрана из Mumble.",
   "Signalling message exceeds limit": "Служебное сообщение превышает допустимый размер",
   "Too many signalling fragments": "Слишком много фрагментов служебного сообщения",
   "Signalling queue full": "Очередь служебных сообщений заполнена",
@@ -161,6 +153,8 @@ const russian = {
   "gathering network addresses": "Идёт сбор сетевых адресов",
   "The screen request was not acknowledged through Mumble. Check that the sharer is still connected with the plugin enabled.": "Не получено подтверждение запроса через Mumble. Проверьте, что ведущий подключён и у него включён модуль.",
   "The sharer acknowledged the request but has not sent a connection offer. Check the sharer’s plugin for an error.": "Ведущий подтвердил запрос, но не прислал предложение о подключении. Проверьте, нет ли ошибки у ведущего.",
+  "The screen request was not acknowledged through Mumble. Check that the sharer is still connected.": "Не получено подтверждение запроса через Mumble. Проверьте, что ведущий подключён.",
+  "The sharer acknowledged the request but has not sent a connection offer. Check the connection details on both clients.": "Ведущий подтвердил запрос, но не прислал предложение о подключении. Проверьте сведения о подключении на обоих клиентах.",
   "Connection setup did not finish through Mumble. Check the connection details on both clients.": "Не удалось завершить подключение через Mumble. Проверьте сведения о подключении на обоих клиентах.",
   "No video path connected. Check the configured TURN service, credentials and client network access.": "Не удалось соединиться для передачи видео. Проверьте сервер TURN, учётные данные и доступ к сети.",
   "The connection messages were exchanged, but no direct video path connected. These networks may require a separate TURN relay; the Mumble server can stay unchanged.": "Клиенты обменялись сообщениями, но не смогли установить прямое соединение для видео. Для этих сетей может потребоваться отдельный ретранслятор TURN. Сервер Mumble менять не нужно.",
@@ -169,7 +163,7 @@ const russian = {
   "Invalid capture size.": "Недопустимый размер кадра.",
   "Update the Microsoft Edge WebView2 Runtime to share a window or display at this video size.": "Чтобы передавать окно или экран в этом разрешении, обновите среду выполнения Microsoft Edge WebView2.",
   "Could not verify the capture source. Choose the window or display again.": "Не удалось определить источник захвата. Выберите окно или экран ещё раз.",
-  "Could not identify the window’s client area. Choose the window again, or use fullscreen game or display mode.": "Не удалось определить рабочую область окна. Выберите окно ещё раз или переключитесь на захват всего экрана.",
+  "Could not identify the window’s client area. Choose the window again, or select its entire screen in the picker.": "Не удалось определить рабочую область окна. Выберите окно ещё раз или выберите весь его экран в диалоге захвата.",
   "No video frames arrived. Keep the source visible and choose the display again.": "Источник не передал ни одного кадра. Сделайте его видимым и выберите экран ещё раз.",
   "Mumble could not send screen-share signalling. Check client/server plugin-data support.": "Mumble не удалось передать служебное сообщение трансляции. Проверьте поддержку сообщений модулей в клиенте и на сервере.",
   "Could not send the media offer through Mumble.": "Не удалось передать предложение о подключении через Mumble.",
@@ -390,7 +384,7 @@ function connectionPhase(entry, phase) {
 function connectionDetails() {
   const entry = watching || lastConnection;
   return {
-    build: '0.9.6', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.7', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
     viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
       answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
@@ -410,9 +404,13 @@ function render() {
   document.documentElement.classList.toggle('native-pane', context.nativePane === true);
   document.documentElement.classList.toggle('watching', watching !== null);
   document.documentElement.classList.toggle('sharing', stream !== null);
+  const liveShares = context.connected && context.peers.some(peer => liveSession(peer.id));
+  $('idle-title').textContent = t(capturePending ? (captureSource ? 'Starting screen sharing…' : 'Choose a window or screen')
+    : !context.connected ? 'Not connected' : liveShares ? 'Screen shares available' : 'No one is sharing');
+  $('idle-help').hidden = !liveShares || capturePending;
   $('idle-help').textContent = t(context.nativePane
-    ? 'Choose Share screen, or right-click someone sharing in the channel and choose Watch Screen Share.'
-    : 'Share your screen, or choose Watch beside someone in the channel.');
+    ? 'Right-click a user marked Live and choose Watch Screen Share.'
+    : 'Choose Watch next to the screen you want to view.');
   for (const [id, active, on, off] of [
     ['voice-mute', context.voiceMuted, 'Unmute mic', 'Mute mic'],
     ['voice-deafen', context.voiceDeafened, 'Undeafen', 'Deafen']
@@ -445,7 +443,7 @@ function render() {
   $('resolution').disabled = capturePending && !stream;
   $('framerate').disabled = capturePending && !stream;
   $('sound').disabled = !!stream || capturePending;
-  $('audio-note').hidden = !$('sound').checked || !!stream || capturePending;
+  $('audio-note').hidden = !context.connected || !$('sound').checked || !!stream || !!watching || capturePending;
   $('preview-section').hidden = !stream;
   const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
   $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
@@ -460,7 +458,7 @@ function render() {
   $('workspace').classList.toggle('both', !!stream && !!watching);
   player.hostFullscreenAvailable = context.nativeFullscreen === true;
   captureAudioState(); player.sync();
-  $('empty').hidden = context.peers.length !== 0;
+  $('empty').hidden = !context.connected || context.peers.length !== 0;
   for (const [id, row] of userRows) if (!context.peers.some(peer => peer.id === id)) {
     row.remove(); userRows.delete(id);
   }
@@ -476,8 +474,7 @@ function render() {
     }
     const name = row.querySelector('strong'); name.textContent = peer.name; name.title = peer.name;
     const detail = row.querySelector('.screen-state');
-    detail.textContent = t(info ? 'Ready' : 'Not detected');
-    detail.title = t(info ? 'Plugin is ready; this user is not sharing.' : 'No plugin announcement received from this user yet.');
+    detail.textContent = t('Not sharing');
     detail.hidden = !!available;
     const button = row.querySelector('button');
     button.hidden = !available;
@@ -649,11 +646,26 @@ function getWindowGeometry(label, signal) {
   });
 }
 
-async function startShare() {
-  if (stream || capturePending || !context.connected) return;
+async function startShare(onPickerResult) {
+  if (stream || capturePending) {
+    onPickerResult?.('closed');
+    return;
+  }
+  if (!context.connected) {
+    status('Join a Mumble channel before sharing your screen.');
+    onPickerResult?.('failed');
+    return;
+  }
+  const finishPicker = outcome => {
+    if (!onPickerResult) return;
+    const reportResult = onPickerResult;
+    onPickerResult = null;
+    reportResult(outcome);
+  };
   const attempt = new AbortController();
   captureLifetime = attempt;
   capturePending = true;
+  status('Choose a window or screen');
   render();
   try {
     const { height, fps } = captureLimits();
@@ -668,6 +680,8 @@ async function startShare() {
     });
     if (attempt.signal.aborted) { captured.getTracks().forEach(t => t.stop()); return; }
     captureSource = captured;
+    status('Starting screen sharing…');
+    render();
     const sourceVideo = captured.getVideoTracks().find(track => track.readyState === 'live');
     if (!sourceVideo) throw new Error('The selected source did not provide live video.');
     displayTrack = sourceVideo;
@@ -706,6 +720,7 @@ async function startShare() {
     });
     $('preview').srcObject = stream;
     presentScreenShare(true);
+    finishPicker('shown');
     render();
     if (context.serverRelay) {
       status('Connecting to the server relay…');
@@ -741,9 +756,18 @@ async function startShare() {
   } catch (e) {
     if (attempt.signal.aborted) return;
     stopLocal();
-    if (e.name !== 'NotAllowedError') report(e); else status('Screen sharing cancelled.');
+    if (e.name === 'NotAllowedError' || e.name === 'AbortError') {
+      status('No source was shared.');
+      finishPicker('closed');
+    } else {
+      report(e);
+      finishPicker('failed');
+    }
   }
-  finally { if (captureLifetime === attempt) { capturePending = false; render(); } }
+  finally {
+    finishPicker('closed');
+    if (captureLifetime === attempt) { capturePending = false; render(); }
+  }
 }
 
 function receiveTracks(entry) {
@@ -941,8 +965,12 @@ bridge?.addEventListener('message', event => {
 $('share').addEventListener('click', () => void startShare());
 // WebView invokes this fixed entry point for the native toolbar click.
 if (bridge) Object.defineProperty(window, 'mumbleRequestScreenShare', { value: () => {
-  if (stream || watching) presentScreenShare(true);
-  else void startShare();
+  const epoch = context.epoch;
+  const finish = outcome => post({ type: 'pickerResult', epoch, outcome });
+  if (stream) {
+    presentScreenShare(true);
+    finish('shown');
+  } else void startShare(finish);
 } });
 $('stop').addEventListener('click', () => { stopLocal(); status('Screen sharing stopped.'); });
 $('unwatch').addEventListener('click', () => { unwatch(); status(stream ? 'Sharing your screen.' : 'Ready.'); });
@@ -1013,5 +1041,5 @@ setInterval(() => {
 }, 20000);
 window.addEventListener('beforeunload', stopAll);
 post({ type: 'ready' });
-if (!bridge) status('Open this panel from the Mumble Screenshare plugin.');
+if (!bridge) status('Open screen sharing from Mumble.');
 render();

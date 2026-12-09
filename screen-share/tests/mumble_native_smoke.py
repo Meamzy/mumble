@@ -1,9 +1,5 @@
-"""Run ONLY in a Windows restricted sandbox. Uses a separate real Mumble profile.
-
-Loads the actual DLL into Mumble, checks WebView2 and native close/reopen, then
-captures only our generated test window using Chromium's explicit test flag.
-No everyday Mumble configuration or identity is used. Uses Python's standard library.
-"""
+"""Run native loopback validation, prepare a desktop demo, or test the standalone DLL."""
+import argparse
 import ctypes
 import base64
 from ctypes import wintypes
@@ -212,14 +208,23 @@ def main():
         log.close()
 
 if __name__ == '__main__':
-    if (ROOT / 'build' / 'desktop-session').exists():
-        from mumble_local_demo import main as demo
-        demo(preview=True, desktop_clients=True)
-    elif (ROOT / 'build' / 'screen-share-preview').exists():
-        from mumble_local_demo import main as demo
-        demo(preview=True)
-    elif (ROOT / 'build' / 'local-demo-mode').exists():
-        from mumble_local_demo import main as demo
-        demo()
-    else:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', nargs='?', choices=('desktop', 'validate', 'plugin', 'plugin-demo'))
+    parser.add_argument('--media-port', type=int, help='loopback UDP media port for desktop or validate')
+    args = parser.parse_args()
+    mode = args.mode
+    if mode is None:
+        # Older sandbox runners select the mode by creating one of these files.
+        markers = (('desktop-session', 'desktop'), ('screen-share-preview', 'validate'),
+                   ('local-demo-mode', 'plugin-demo'))
+        mode = next((name for marker, name in markers if (ROOT / 'build' / marker).exists()), 'plugin')
+    if args.media_port is not None and (mode not in ('desktop', 'validate') or not 1024 <= args.media_port <= 65535):
+        parser.error('--media-port requires desktop or validate mode and a port between 1024 and 65535')
+    if mode == 'plugin':
         main()
+    else:
+        from mumble_local_demo import main as demo
+        demo(preview=mode != 'plugin-demo', desktop_clients=mode == 'desktop',
+             media_port=args.media_port or (64741 if args.mode == 'validate' else 64740),
+             verify_locale=mode == 'validate',
+             hold_open=mode != 'validate' or args.mode is None)

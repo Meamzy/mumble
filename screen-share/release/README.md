@@ -1,4 +1,4 @@
-# Mumble Screen Share 0.9.6 for Windows x64
+# Mumble Screen Share 0.9.7 for Windows x64
 
 Extract the archive before running the programs. This is a locally built, unsigned fork of Mumble 1.5.939. The client uses the Microsoft Edge WebView2 Runtime. To use the Russian interface, choose Russian in Mumble’s interface settings and restart the client, or launch it with `--locale ru_RU`.
 
@@ -23,4 +23,4 @@ Use the included patched server and a channel restricted to your test group. Bot
 
 The relay handles media for authenticated clients in the same channel and enforces the channel's Speak permission for publishers. Media transport is encrypted on each client-to-server leg. The server terminates that encryption and forwards the stream, so the server operator is part of the trust boundary.
 
-`version.json` records the upstream revisions and SHA-256 hashes of the packaged binaries. Compare the ZIP with its accompanying SHA-256 file before running it. The corresponding source is on the `screen-share` branch at tag `screen-share-v0.9.6`.
+`version.json` records the upstream revisions and SHA-256 hashes of the packaged binaries. Compare the ZIP with its accompanying SHA-256 file before running it. The corresponding source is on the `screen-share` branch at tag `screen-share-v0.9.7`.
