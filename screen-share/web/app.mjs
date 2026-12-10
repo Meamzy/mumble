@@ -333,7 +333,7 @@ function configureVideoSender(sender, relay) {
     if (!parameters.encodings?.length) return;
     const { height, fps } = captureLimits();
     Object.assign(parameters.encodings[0], videoEncoding(height, relay, fps));
-    if (relay) parameters.degradationPreference = 'maintain-resolution';
+    if (relay) parameters.degradationPreference = 'maintain-framerate';
     await sender.setParameters(parameters);
   }).catch(() => { /* The peer may have closed while its settings were queued. */ });
   senderUpdates.set(sender, update);
