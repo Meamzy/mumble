@@ -141,6 +141,19 @@ path locateInstallation() {
 	return client;
 }
 
+void requireMachineInstallation() {
+	// Windows Installer can search per-user products before the machine product.
+	wchar_t installedProduct[39]{};
+	MSIINSTALLCONTEXT context = MSIINSTALLCONTEXT_NONE;
+	if (MsiEnumProductsExW(productCode, nullptr, MSIINSTALLCONTEXT_ALL, 0, installedProduct, &context, nullptr, nullptr)
+			!= ERROR_SUCCESS
+		|| context != MSIINSTALLCONTEXT_MACHINE
+		|| MsiEnumProductsExW(productCode, nullptr, MSIINSTALLCONTEXT_ALL, 1, installedProduct, nullptr, nullptr, nullptr)
+			!= ERROR_NO_MORE_ITEMS) {
+		throw SetupError{ L"Setup requires a single machine-wide Mumble installation." };
+	}
+}
+
 std::wstring sha256(const path &entry) {
 	File file = openFile(CreateFileW(entry.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
 		FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr), L"Could not read a Mumble file");
@@ -177,14 +190,14 @@ std::wstring sha256(const path &entry) {
 	return result;
 }
 
-bool filesMatch(const path &directory, bool patched = false) {
+bool filesMatch(const path &directory, const wchar_t *PayloadFile::*expected = &PayloadFile::oldHash) {
 	for (const auto &file : payloadFiles) {
 		const path entry = directory / file.name;
 		if (attributes(entry) == INVALID_FILE_ATTRIBUTES) {
 			return false;
 		}
 		verifyPath(entry, false);
-		if (sha256(entry) != (patched ? file.newHash : file.oldHash)) {
+		if (sha256(entry) != file.*expected) {
 			return false;
 		}
 	}
@@ -202,10 +215,10 @@ bool verifyArchive(const path &archive) {
 	return true;
 }
 
-bool patchIsApplied() {
+bool patchIsApplied(const wchar_t *code = patchCode) {
 	wchar_t value[16]{};
 	DWORD size = ARRAYSIZE(value);
-	return MsiGetPatchInfoExW(patchCode, productCode, nullptr, MSIINSTALLCONTEXT_MACHINE, L"State", value, &size)
+	return MsiGetPatchInfoExW(code, productCode, nullptr, MSIINSTALLCONTEXT_MACHINE, L"State", value, &size)
 			== ERROR_SUCCESS && std::wstring_view(value) == L"1";
 }
 
@@ -357,6 +370,23 @@ bool confirmRemoval() {
 	return selected == IDOK;
 }
 
+UINT restoreStock(const path &client, const wchar_t *code) {
+	requireMachineInstallation();
+	const INSTALLUILEVEL previous = MsiSetInternalUI(INSTALLUILEVEL_BASIC, nullptr);
+	const UINT status = MsiRemovePatchesW(code, productCode, INSTALLTYPE_SINGLE_INSTANCE, installerOptions);
+	MsiSetInternalUI(previous, nullptr);
+	if (status == ERROR_INSTALL_USEREXIT || status == ERROR_SUCCESS_REBOOT_REQUIRED) {
+		return status;
+	}
+	if (status != ERROR_SUCCESS && status != ERROR_UNKNOWN_PATCH) {
+		fail(L"Windows Installer could not remove Screen Share", status);
+	}
+	if (patchIsApplied(code) || !filesMatch(client)) {
+		throw SetupError{ L"Setup could not verify the original Mumble files after removal. Run the official Mumble installer to repair them." };
+	}
+	return ERROR_SUCCESS;
+}
+
 int removeUpdate(const path &client) {
 	if (!confirmRemoval()) {
 		return 0;
@@ -364,33 +394,12 @@ int removeUpdate(const path &client) {
 	if (mumbleIsRunning()) {
 		throw SetupError{ L"Exit Mumble, including its notification-area icon, and reopen setup to remove the update." };
 	}
-	// Windows Installer searches per-user products before the machine product during removal.
-	// Require the registered machine installation to be the only matching product.
-	wchar_t installedProduct[39]{};
-	MSIINSTALLCONTEXT context = MSIINSTALLCONTEXT_NONE;
-	if (MsiEnumProductsExW(productCode, nullptr, MSIINSTALLCONTEXT_ALL, 0, installedProduct, &context, nullptr, nullptr)
-			!= ERROR_SUCCESS
-		|| context != MSIINSTALLCONTEXT_MACHINE
-		|| MsiEnumProductsExW(productCode, nullptr, MSIINSTALLCONTEXT_ALL, 1, installedProduct, nullptr, nullptr, nullptr)
-			!= ERROR_NO_MORE_ITEMS) {
-		throw SetupError{ L"Setup could not identify a single machine-wide Mumble installation for removal." };
-	}
-
-	const INSTALLUILEVEL previous = MsiSetInternalUI(INSTALLUILEVEL_BASIC, nullptr);
-	const UINT status = MsiRemovePatchesW(patchCode, productCode, INSTALLTYPE_SINGLE_INSTANCE, installerOptions);
-	MsiSetInternalUI(previous, nullptr);
-	if (status == ERROR_INSTALL_USEREXIT) {
-		return status;
-	}
+	const UINT status = restoreStock(client, patchCode);
 	if (status == ERROR_SUCCESS_REBOOT_REQUIRED) {
 		MessageBoxW(nullptr, L"Restart Windows to finish removing Screen Share.", title, MB_OK | MB_ICONINFORMATION);
+	}
+	if (status != ERROR_SUCCESS) {
 		return status;
-	}
-	if (status != ERROR_SUCCESS && status != ERROR_UNKNOWN_PATCH) {
-		fail(L"Windows Installer could not remove Screen Share", status);
-	}
-	if (patchIsApplied() || !filesMatch(client)) {
-		throw SetupError{ L"Setup could not verify the original Mumble files after removal. Run the official Mumble installer to repair them." };
 	}
 	MessageBoxW(nullptr, L"Screen Share was removed. Open Mumble as usual.", title, MB_OK | MB_ICONINFORMATION);
 	return 0;
@@ -399,8 +408,10 @@ int removeUpdate(const path &client) {
 int installUpdate(const path &client) {
 	const path archive = client / L"archived";
 	const std::wstring saved = L"\n\nOriginal files are in " + archive.wstring();
-	if (!filesMatch(client)) {
-		throw SetupError{ L"This setup requires the original Mumble 1.5.939 x64 installed files." };
+	const bool upgrading = patchIsApplied(previousPatchCode);
+	if (!filesMatch(client, upgrading ? &PayloadFile::previousHash : &PayloadFile::oldHash)) {
+		throw SetupError{ L"Setup could not verify the installed Mumble files. For an older Screen Share update, "
+			L"open its setup and choose Remove Screen Share, then run this setup again." };
 	}
 	if (mumbleIsRunning()) {
 		throw SetupError{ L"Exit Mumble, including its notification-area icon, and run setup again." };
@@ -408,7 +419,18 @@ int installUpdate(const path &client) {
 
 	const Staging staging(client);
 	extractPatch(staging.patch);
+	verifyArchive(archive);
+	if (upgrading) {
+		const UINT status = restoreStock(client, previousPatchCode);
+		if (status == ERROR_SUCCESS_REBOOT_REQUIRED) {
+			MessageBoxW(nullptr, L"Restart Windows, then run this setup again to finish the upgrade.", title, MB_OK | MB_ICONINFORMATION);
+		}
+		if (status != ERROR_SUCCESS) {
+			return status;
+		}
+	}
 	archiveOriginals(client, staging, archive);
+	requireMachineInstallation();
 	const INSTALLUILEVEL previous = MsiSetInternalUI(INSTALLUILEVEL_BASIC, nullptr);
 	const UINT status = MsiApplyMultiplePatchesW(staging.patch.c_str(), productCode, installerOptions);
 	MsiSetInternalUI(previous, nullptr);
@@ -417,9 +439,13 @@ int installUpdate(const path &client) {
 		return status;
 	}
 	if (status != ERROR_SUCCESS) {
+		if (upgrading && filesMatch(client)) {
+			throw SetupError{ L"Mumble is back on its original files. The new update could not be applied ("
+				+ std::to_wstring(status) + L"). Run setup again to retry." + saved };
+		}
 		throw SetupError{ L"Windows Installer could not apply the update (" + std::to_wstring(status) + L")." + saved };
 	}
-	if (!patchIsApplied() || !filesMatch(client, true)) {
+	if (!patchIsApplied() || !filesMatch(client, &PayloadFile::newHash)) {
 		throw SetupError{ L"The updated files could not be verified. Reopen setup and choose Remove Screen Share." + saved };
 	}
 	MessageBoxW(nullptr, (L"Screen sharing is installed. Open Mumble as usual." + saved).c_str(), title, MB_OK | MB_ICONINFORMATION);

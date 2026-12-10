@@ -1,0 +1,204 @@
+name: Release Mumble Screen Share
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      publish:
+        description: Create the tag and publish the GitHub release
+        type: boolean
+        default: false
+
+concurrency:
+  group: screen-share-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      source: ${{ steps.version.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assign the release version
+        id: version
+        env:
+          VERSION_BUMP: ${{ inputs.bump }}
+        run: |
+          git switch --detach "$GITHUB_SHA"
+          python3 screen-share/scripts/Release.py prepare --bump "$VERSION_BUMP" --bundle "$RUNNER_TEMP/source.bundle"
+          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-share-source
+          path: ${{ runner.temp }}/source.bundle
+          if-no-files-found: error
+          overwrite: true
+
+  windows:
+    needs: prepare
+    env:
+      PREPARED_SOURCE: ${{ needs.prepare.outputs.source }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screen-share-source
+          path: ${{ runner.temp }}
+      - name: Check out the prepared commit
+        shell: bash
+        run: |
+          git fetch "$RUNNER_TEMP/source.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$PREPARED_SOURCE"
+          git switch --detach FETCH_HEAD
+          git submodule update --init --recursive
+      - name: Verify the Windows build inputs and package the client and server
+        shell: powershell
+        run: |
+          ./screen-share/scripts/Prepare-Dependencies.ps1
+          $archiveName = 'mumble_env.x64-windows-static-md.2025-07-29.9578b83ca8.7z'
+          $archive = Join-Path $env:RUNNER_TEMP $archiveName
+          $uri = "https://github.com/mumble-voip/vcpkg/releases/download/2025-07_qt5/$archiveName"
+          Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $archive -TimeoutSec 300
+          $expected = 'a046acd18789b6a6b74d8acfe4333cf3e1120b7c1eda9afa2ced41266413d7cc'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Mumble build environment archive.'
+          }
+          & "$env:SystemRoot/System32/tar.exe" -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Dependency extraction failed.' }
+          $toolchain = Join-Path $env:RUNNER_TEMP ($archiveName -replace '\.7z$', '/scripts/buildsystems/vcpkg.cmake')
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $instance = & $vswhere -version '[17.0,18.0)' -latest -products '*' -property installationPath
+          if ($LASTEXITCODE -or !$instance) { throw 'Expected Visual Studio 2022.' }
+          $cmake = Join-Path $instance 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $cmake
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw 'Expected the signed CMake bundled with Visual Studio.'
+          }
+          $release = Get-Content ./screen-share/preview/version.json -Raw | ConvertFrom-Json
+          $media = Join-Path $env:RUNNER_TEMP 'libdatachannel'
+          $mediaTag = "v$($release.mediaLibraryVersion)"
+          git clone --branch $mediaTag --recurse-submodules https://github.com/paullouisageneau/libdatachannel.git $media
+          if ($LASTEXITCODE) { throw 'Could not fetch the pinned media library.' }
+          ./screen-share/scripts/Build-Windows.ps1 -DepsRoot ./screen-share/.deps -VcpkgToolchain $toolchain `
+            -MediaSource $media -CMake $cmake -VisualStudioInstance $instance -Package `
+            -ReleaseRoot "$env:RUNNER_TEMP/screen-share-release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-share-windows
+          path: ${{ runner.temp }}/screen-share-release/packages/*-windows-x64.zip*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  linux:
+    needs: prepare
+    env:
+      PREPARED_SOURCE: ${{ needs.prepare.outputs.source }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: docker.io/library/debian@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Debian build and smoke-test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake pkg-config git ca-certificates \
+            python3 python3-protobuf qtbase5-dev libboost-dev libssl-dev libprotobuf-dev libprotoc-dev \
+            protobuf-compiler libcap-dev libqt5sql5-sqlite openssl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screen-share-source
+          path: ${{ runner.temp }}
+      - name: Build and verify the Docker server package
+        run: |
+          git fetch "$RUNNER_TEMP/source.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$PREPARED_SOURCE"
+          git switch --detach FETCH_HEAD
+          git submodule update --init --recursive
+          revision=$(python3 -c 'import json; print(json.load(open("screen-share/preview/version.json"))["mediaLibraryCommit"])')
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          media="$RUNNER_TEMP/libdatachannel"
+          git init "$media"
+          git -C "$media" remote add origin https://github.com/paullouisageneau/libdatachannel.git
+          git -C "$media" fetch --depth 1 origin "$revision"
+          git -C "$media" checkout --detach "$revision"
+          git -C "$media" submodule update --init --recursive
+          python3 -B screen-share/scripts/Release.py linux --media-source "$media" \
+            --release-root "$RUNNER_TEMP/screen-share-release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-share-docker
+          path: ${{ runner.temp }}/screen-share-release/packages/*-docker-amd64.zip*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  verify:
+    needs: [prepare, windows, linux]
+    env:
+      PREPARED_SOURCE: ${{ needs.prepare.outputs.source }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: screen-share-*
+          path: ${{ runner.temp }}/release-assets
+      - name: Verify the packages against the prepared commit
+        run: |
+          assets="$RUNNER_TEMP/release-assets"
+          git fetch "$assets/screen-share-source/source.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$PREPARED_SOURCE"
+          git switch --detach FETCH_HEAD
+          python3 -B screen-share/scripts/Release.py verify \
+            --windows-packages "$assets/screen-share-windows" --docker-packages "$assets/screen-share-docker"
+
+  publish:
+    if: inputs.publish && github.repository != 'mumble-voip/mumble'
+    needs: [prepare, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: screen-share-*
+          path: ${{ runner.temp }}/release-assets
+      - name: Verify, tag and publish the exact build source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_SOURCE: ${{ needs.prepare.outputs.source }}
+        run: |
+          assets="$RUNNER_TEMP/release-assets"
+          git fetch "$assets/screen-share-source/source.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$PREPARED_SOURCE"
+          test "$(git rev-parse FETCH_HEAD^)" = "$GITHUB_SHA"
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- screen-share/scripts/Release.py
+          git switch --detach FETCH_HEAD
+          python3 -B screen-share/scripts/Release.py publish --repo "$GITHUB_REPOSITORY" \
+            --windows-packages "$assets/screen-share-windows" --docker-packages "$assets/screen-share-docker"

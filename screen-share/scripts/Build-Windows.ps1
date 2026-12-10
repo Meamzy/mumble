@@ -5,12 +5,15 @@ param(
     [Parameter(Mandatory)] [string] $MediaSource,
     [string] $SourceRoot,
     [string] $BuildRoot,
+    [string] $ReleaseRoot,
     [string] $CMake = 'cmake',
     [string] $Python = 'python',
     [string] $VisualStudioInstance,
     [string] $WindowsSdkRoot,
     [switch] $ConfigureOnly,
     [switch] $ClientPatch,
+    [switch] $Package,
+    [string] $StockMsi,
     [ValidateRange(1, 128)] [int] $Parallel = [Math]::Min(6, [Environment]::ProcessorCount)
 )
 
@@ -26,9 +29,20 @@ foreach ($file in @('screen-share\CMakeLists.txt', 'src\murmur\ScreenShareRelay.
         throw "The integrated Mumble source tree is missing $file in $source."
     }
 }
+$release = Get-Content -LiteralPath (Join-Path $feature 'preview\version.json') -Raw | ConvertFrom-Json
+if ($release.version -notmatch '^\d+\.\d+\.\d+$' -or $release.upstreamVersion -notmatch '^\d+\.\d+\.\d+$') {
+    throw 'Invalid screen share release metadata.'
+}
+if ($Package -and $ConfigureOnly) { throw 'Packaging requires a compiled build.' }
+if ($Package -and $ClientPatch) {
+    if (!$StockMsi) { throw 'Pass -StockMsi with the official Mumble client MSI to build setup.' }
+    $StockMsi = (Resolve-Path -LiteralPath $StockMsi).Path
+}
+if (!$ReleaseRoot) { $ReleaseRoot = Join-Path $source "out\release-$($release.version)" }
+$ReleaseRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleaseRoot)
 if (!$BuildRoot) {
-    $buildDirectory = if ($ClientPatch) { 'out\windows-client-patch-build' } else { 'out\screen-share-x64' }
-    $BuildRoot = Join-Path $source $buildDirectory
+    $buildDirectory = if ($ClientPatch) { 'patch-build' } else { 'windows-build' }
+    $BuildRoot = Join-Path $ReleaseRoot $buildDirectory
 }
 $build = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $deps = (Resolve-Path -LiteralPath $DepsRoot).Path
@@ -82,7 +96,7 @@ if ($ClientPatch) {
 
 $common = @(
     '-S', $source, '-G', 'Visual Studio 17 2022', '-A', 'x64',
-    '-DBUILD_NUMBER=939', '-DCMAKE_BUILD_TYPE=Release', '-Dstatic=ON', '-Dtests=OFF', '-Dpackaging=OFF',
+    "-DBUILD_NUMBER=$($release.upstreamVersion.Split('.')[-1])", '-DCMAKE_BUILD_TYPE=Release', '-Dstatic=ON', '-Dtests=OFF', '-Dpackaging=OFF',
     '-Dupdate=OFF', '-Doverlay=OFF', '-Dg15=OFF', '-Dg15-helper=ON', '-DMUMBLE_WINDOWS_FILE_REVISION=', '-Dice=OFF', '-Dplugins=OFF',
     '-Dwarnings-as-errors=OFF', '-Dlto=OFF', '-DVCPKG_MANIFEST_INSTALL=OFF',
     '-DVCPKG_TARGET_TRIPLET=x64-windows-static-md', "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
@@ -115,4 +129,21 @@ foreach ($component in $components) {
         if ($LASTEXITCODE -ne 0) { throw "CMake build failed for $target." }
     } finally { $ErrorActionPreference = 'Stop' }
     Write-Output (Get-Item -LiteralPath (Join-Path $directory "Release\$target.exe")).FullName
+}
+
+if ($Package) {
+    $scripts = Join-Path $feature 'scripts'
+    $packages = Join-Path $ReleaseRoot 'packages'
+    $clientBuild = Join-Path $build 'client\Release'
+    if ($ClientPatch) {
+        $sdkBin = Join-Path $WindowsSdkRoot "bin\$sdkVersion"
+        $options = @('--stock-msi', $StockMsi, '--client-build', $clientBuild,
+            '--sdk-bin', $sdkBin, '--cmake', $cmakeExe, '--out', (Join-Path $packages 'local'))
+        if ($VisualStudioInstance) { $options += @('--vs-instance', $instance) }
+        & $pythonExe -B (Join-Path $scripts 'Package-Windows-Patch.py') @options
+    } else {
+        & $pythonExe -B (Join-Path $scripts 'Package-Windows.py') --client-dir $clientBuild `
+            --server-dir (Join-Path $build 'server\Release') --deps-root $deps --media-source $media --output-dir $packages
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 }

@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -29,6 +30,9 @@ def write_package(releases, release, component, binaries, documents):
 
     releases.mkdir(parents=True, exist_ok=True)
     archive = releases / f'{name}.zip'
+    checksum_path = archive.with_suffix('.zip.sha256')
+    if archive.exists() or checksum_path.exists():
+        raise FileExistsError(f'Package already exists: {archive}')
     prefix = f'{name}/'
     with tempfile.NamedTemporaryFile(dir=releases, suffix='.zip', delete=False) as pending:
         candidate = Path(pending.name)
@@ -48,7 +52,7 @@ def write_package(releases, release, component, binaries, documents):
         digest = checksum(candidate.read_bytes())
         digest_file.write_text(f'{digest}  {archive.name}\n', encoding='ascii', newline='\n')
         candidate.replace(archive)
-        digest_file.replace(archive.with_suffix('.zip.sha256'))
+        digest_file.replace(checksum_path)
     finally:
         candidate.unlink(missing_ok=True)
         digest_file.unlink(missing_ok=True)
@@ -75,6 +79,9 @@ def main():
     release = json.loads((feature / 'preview/version.json').read_text(encoding='utf-8'))
     if not re.fullmatch(r'\d+\.\d+\.\d+', release['version']):
         raise ValueError('Invalid release version')
+    git = ['git', '-C', str(repo)]
+    release['sourceCommit'] = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    release['sourceTreeDirty'] = bool(subprocess.check_output(git + ['status', '--porcelain'], text=True).strip())
 
     notices = {
         'licenses/Mumble.txt': repo / 'LICENSE',

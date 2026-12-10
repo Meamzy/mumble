@@ -28,6 +28,13 @@ FILES = {
     'speexdsp.dll': ('{6DCC4BB9-39E4-4030-84A3-C71E1B89447D}',
                      '5cc7d191a65900fda95fd5719a46f3f636bd74b774d391e11c294b52cb31052e'),
 }
+# Identity and installed files from the verified 0.9.12 one-file setup.
+PREVIOUS_PATCH = '{9BD999FC-C93F-5792-B107-5D66F96E7843}'
+PREVIOUS_HASHES = {
+    'mumble.exe': 'b630d342f5330a72317d1738579c2a63d06b7098d3d547012379ed2eae4bfd50',
+    'renamenoise.dll': '5cbf8f922d613896dcfeb586afe78f248ba2eb39c25040f77f77aae5e738a5fe',
+    'speexdsp.dll': '24b682710253142af024334e31ea99b79dda17ca61330bbf14a5bfea787d35b0',
+}
 CLIENT = Path('ProgramFiles64Folder/Mumble/client')
 WINDOWS = Path(os.environ['SystemRoot'])
 SYSTEM = WINDOWS / 'System32'
@@ -255,6 +262,34 @@ def verify_payload(msi, patch, hashes, patch_code):
     print('Verified patch applicability, removal metadata, and the three embedded files by SHA-256.', flush=True)
 
 
+def verify_setup(setup, patch):
+    """Read the setup's resource as data, without executing the installer."""
+    kernel = ctypes.WinDLL(str(SYSTEM / 'kernel32.dll'), use_last_error=True)
+    kernel.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    kernel.LoadLibraryExW.restype = wintypes.HMODULE
+    kernel.FindResourceW.argtypes = [wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p]
+    kernel.FindResourceW.restype = wintypes.HRSRC
+    kernel.LoadResource.argtypes = [wintypes.HMODULE, wintypes.HRSRC]
+    kernel.LoadResource.restype = wintypes.HGLOBAL
+    kernel.LockResource.argtypes = [wintypes.HGLOBAL]
+    kernel.LockResource.restype = ctypes.c_void_p
+    kernel.SizeofResource.argtypes = [wintypes.HMODULE, wintypes.HRSRC]
+    kernel.SizeofResource.restype = wintypes.DWORD
+    kernel.FreeLibrary.argtypes = [wintypes.HMODULE]
+    module = kernel.LoadLibraryExW(str(setup), None, 0x02)  # LOAD_LIBRARY_AS_DATAFILE
+    if not module:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        resource = kernel.FindResourceW(module, 101, 10)  # RT_RCDATA
+        data = kernel.LoadResource(module, resource) if resource else None
+        address = kernel.LockResource(data) if data else None
+        if not address or ctypes.string_at(address, kernel.SizeofResource(module, resource)) != patch.read_bytes():
+            raise RuntimeError('Setup does not contain the verified patch.')
+    finally:
+        kernel.FreeLibrary(module)
+    print('Verified the final setup contains the exact tested MSP resource.', flush=True)
+
+
 def build_setup(output, patch, patch_code, hashes, cmake, sdk_version, vs_instance):
     source = FEATURE / 'installer'
     config = output / 'PatchPayload.h'
@@ -263,15 +298,17 @@ def build_setup(output, patch, patch_code, hashes, cmake, sdk_version, vs_instan
         f'constexpr wchar_t title[] = L"Mumble Screen Share {VERSION["version"]}";',
         f'constexpr wchar_t productCode[] = L"{PRODUCT}";',
         f'constexpr wchar_t patchCode[] = L"{patch_code}";',
+        f'constexpr wchar_t previousPatchCode[] = L"{PREVIOUS_PATCH}";',
         f'constexpr wchar_t patchHash[] = L"{sha256(patch)}";',
         'struct PayloadFile {',
         '    const wchar_t *name;',
         '    const wchar_t *component;',
         '    const wchar_t *oldHash;',
         '    const wchar_t *newHash;',
+        '    const wchar_t *previousHash;',
         '};',
         'constexpr PayloadFile payloadFiles[] = {',
-        *[f'    {{ L"{name}", L"{component}", L"{stock_hash}", L"{hashes[name]}" }},'
+        *[f'    {{ L"{name}", L"{component}", L"{stock_hash}", L"{hashes[name]}", L"{PREVIOUS_HASHES[name]}" }},'
           for name, (component, stock_hash) in FILES.items()],
         '};',
     ]) + '\n', encoding='utf-8')
@@ -282,7 +319,9 @@ def build_setup(output, patch, patch_code, hashes, cmake, sdk_version, vs_instan
         args.append(f'-DCMAKE_GENERATOR_INSTANCE={vs_instance.resolve(strict=True)}')
     subprocess.run(args, check=True)
     subprocess.run([cmake, '--build', build, '--config', 'Release'], check=True)
-    return build / 'Release' / 'MumbleScreenShareSetup.exe'
+    setup = build / 'Release' / 'MumbleScreenShareSetup.exe'
+    verify_setup(setup, patch)
+    return setup
 
 
 def build_patch(msi, payload, sdk, cmake, output, vs_instance):
@@ -348,7 +387,8 @@ def main():
     cmake = args.cmake.resolve(strict=True)
     output = args.out.resolve()
     setup = output / f'Mumble-Screen-Share-Setup-{VERSION["version"]}-windows-x64.exe'
-    if setup.exists():
+    checksum = setup.with_suffix('.exe.sha256')
+    if setup.exists() or checksum.exists():
         raise FileExistsError(f'A setup already exists at {setup}.')
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -358,16 +398,25 @@ def main():
         output.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output, suffix='.exe', delete=False) as staged:
             candidate = Path(staged.name)
+            candidate_checksum = candidate.with_suffix('.exe.sha256')
             try:
-                with compiled.open('rb') as source:
-                    shutil.copyfileobj(source, staged)
+                # Create the public-facing files with the destination directory's ACL.
+                with compiled.open('rb') as binary:
+                    shutil.copyfileobj(binary, staged)
                 staged.close()
                 if sha256(candidate) != digest:
                     raise RuntimeError('The copied setup failed its SHA-256 check.')
+                candidate_checksum.write_text(f'{digest}  {setup.name}\n', encoding='ascii', newline='\n')
                 candidate.rename(setup)
+                try:
+                    candidate_checksum.rename(checksum)
+                except OSError:
+                    setup.unlink()
+                    raise
             finally:
                 staged.close()
                 candidate.unlink(missing_ok=True)
+                candidate_checksum.unlink(missing_ok=True)
     print(f'{digest}  {setup}', flush=True)
 
 

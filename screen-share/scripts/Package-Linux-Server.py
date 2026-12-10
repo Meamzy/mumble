@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True, type=Path)
     parser.add_argument('--media-source', required=True, type=Path)
+    parser.add_argument('--output-dir', type=Path, help='directory for the verified native archive')
     args = parser.parse_args()
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
         parser.error('run on a native Linux x86-64 build host')
@@ -92,9 +93,12 @@ def main():
         **{name: path.read_bytes() for name, path in documents.items()},
     }
     name = f'Mumble-Screen-Share-Server-{version}-{target}'
-    output = repo / 'releases'
+    output = args.output_dir or repo / 'releases'
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f'{name}.tar.gz'
+    digest_file = destination.with_suffix('.gz.sha256')
+    if destination.exists() or digest_file.exists():
+        raise FileExistsError(f'Package already exists: {destination}')
     with tempfile.TemporaryDirectory(dir=output) as temp:
         candidate = Path(temp) / destination.name
         with candidate.open('wb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as compressed:
@@ -114,7 +118,7 @@ def main():
         checksum = candidate.with_suffix('.gz.sha256')
         checksum.write_text(f'{file_hash}  {destination.name}\n', encoding='ascii')
         candidate.replace(destination)
-        checksum.replace(destination.with_suffix('.gz.sha256'))
+        checksum.replace(digest_file)
     print(destination)
 
 

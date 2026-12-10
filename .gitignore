@@ -47,6 +47,7 @@ doxygen/
 .directory
 build/
 /out/
+/screen-share/.deps/
 compile_commands.json
 .devcontainer/*
 __pycache__/

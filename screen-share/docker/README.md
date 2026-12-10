@@ -1,4 +1,4 @@
-# Mumble Screen Share 0.9.13 Docker server
+# Mumble Screen Share Docker server
 
 Verify the ZIP against its accompanying SHA-256 file and extract it into a new directory. Docker Engine and Docker Compose are required. The Dockerfile checks the server files during the build.
 
