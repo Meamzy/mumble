@@ -20,6 +20,11 @@ const russian = {
   "Sharing video only. Select a window and enable application audio.": "Транслируется только видео. Выберите окно и включите звук приложения.",
   "This server allows one live share at a time. Wait for the current share to end.": "На сервере может идти только одна трансляция. Дождитесь окончания текущей трансляции.",
   "Finish choosing a share source before watching.": "Завершите выбор источника трансляции, прежде чем начать просмотр.",
+  "Stop watching one stream before opening another.": "Завершите просмотр одной трансляции перед открытием другой.",
+  "The publisher is not sharing in your channel.": "Этот пользователь не ведёт трансляцию в вашем канале.",
+  "This server already has four live screen shares.": "На сервере уже идут четыре трансляции.",
+  "This screen share already has eight viewers.": "Эту трансляцию уже смотрят восемь зрителей.",
+  "sharing and watching": "трансляция и просмотр",
   "Color theme": "Цветовая тема",
   "Dark": "Тёмная",
   "Lite": "Светлая",
@@ -222,35 +227,47 @@ function translatedError(source) {
 }
 // Record only original markup, before channel names or messages arrive. Translating text nodes
 // individually keeps icons, input elements, their listeners and keyboard focus intact.
-const staticText = [];
-const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
-while (walker.nextNode()) {
-  const node = walker.currentNode;
-  const source = node.data.trim();
-  if (Object.hasOwn(russian, source)) staticText.push({ node, source });
-}
-const staticAttributes = [];
-for (const element of document.querySelectorAll('[title], [aria-label]')) {
-  for (const attribute of ['title', 'aria-label']) {
-    const source = element.getAttribute(attribute);
-    if (source && Object.hasOwn(russian, source)) staticAttributes.push({ element, attribute, source });
+function localizedView(root) {
+  const text = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const source = node.data.trim();
+    if (Object.hasOwn(russian, source)) text.push({ node, source });
   }
+  const attributes = [];
+  for (const element of root.querySelectorAll('[title], [aria-label]')) {
+    for (const attribute of ['title', 'aria-label']) {
+      const source = element.getAttribute(attribute);
+      if (source && Object.hasOwn(russian, source)) attributes.push({ element, attribute, source });
+    }
+  }
+  return () => {
+    for (const { node, source } of text) if (node.isConnected) node.data = t(source);
+    for (const { element, attribute, source } of attributes) element.setAttribute(attribute, t(source));
+  };
 }
+const localizePage = localizedView(document.documentElement);
 function applyLocale(locale) {
   const next = /^ru(?:$|[-_])/i.test(typeof locale === 'string' ? locale.trim() : '') ? 'ru' : 'en';
   if (next === language) return;
   language = next;
   document.documentElement.lang = next;
-  for (const { node, source } of staticText) if (node.isConnected) node.data = t(source);
-  for (const { element, attribute, source } of staticAttributes) element.setAttribute(attribute, t(source));
+  localizePage();
   status(statusMessage);
-  watchStatus(watchMessage, watchMedia);
-  renderFill();
+  for (const entry of watches.values()) {
+    entry.localize();
+    watchStatus(entry, entry.statusText, entry.statusMedia);
+  }
   refreshDetails();
 }
 const bridge = window.chrome?.webview;
 let context = { epoch: '', connected: false, peers: [], rtcConfig: {} };
-let stream = null, shareSession = '', capturePending = false, watching = null;
+let stream = null, shareSession = '', capturePending = false;
+const watches = new Map();
+let fullscreenWatch = null, fullscreenRequestId = null;
+const maxWatchStreams = 4;
+let relayMaxStreams = 1, relayCapabilityId = null;
 let nativePickerHost = null;
 let shareSourceState = '';
 let captureLifetime = null, relayLive = false;
@@ -268,22 +285,20 @@ let displayTrack = null;
 let preparedVideo = null;
 let lastLiveUsers = '';
 let statusMessage = $('status').textContent;
-let watchMessage = '';
-let watchMedia = null;
 function status(text) {
   statusMessage = text;
   $('status').textContent = translatedError(text);
 }
-function watchStatus(text, media = null) {
-  watchMessage = text;
-  watchMedia = media;
-  const reconnect = $('reconnect-status');
+function watchStatus(entry, text, media = null) {
+  entry.statusText = text;
+  entry.statusMedia = media;
+  const reconnect = entry.elements['reconnect-status'];
   const notice = text === 'Reconnecting…' || text === 'Reconnecting to the server relay…' ? t(text) : '';
   if (reconnect.textContent !== notice) reconnect.textContent = notice;
   const parts = [t(text)];
   if (media?.width && media.height) parts.push(`${media.width} × ${media.height}`);
   if (media && media.fps !== null) parts.push(t('{fps} fps', { fps: media.fps }));
-  $('watch-status').textContent = parts.join(' · ');
+  entry.elements['watch-status'].textContent = parts.join(' · ');
 }
 const report = e => status(e.message || String(e));
 const post = message => bridge?.postMessage(message);
@@ -347,7 +362,8 @@ const signaler = new Signaler({
   message: handleSignal,
   presence: (id, session, sourceState) => {
     presence.set(id, { session, sourceState, at: Date.now() });
-    if (watching?.peer === id && watching.session !== session) unwatch(false);
+    const watched = watches.get(id);
+    if (watched && watched.session !== session) unwatch(watched, context.serverRelay);
     render();
   },
   error: report
@@ -381,10 +397,70 @@ $('theme').addEventListener('change', () => {
   try { localStorage.setItem('mumble-screenshare.theme', $('theme').value); } catch { /* Keep the in-session choice. */ }
 });
 systemTheme.addEventListener('change', () => { if ($('theme').value === 'system') applyTheme(); });
-const player = new LivePlayer({ video: $('remote'), section: $('watch-section'), mute: $('mute'),
-  volume: $('volume'), audio: $('remote-audio'), level: $('audio-level'), fullscreen: $('fullscreen'),
-  volumeMenu: $('volume-menu'), menuVolume: $('menu-volume'), volumeValue: $('volume-value'),
-  enableVideo: $('enable-video'), translate: t, report, requestHostFullscreen: enabled => post({ type: 'fullscreen', enabled }) });
+function setWatchFullscreen(entry, enabled) {
+  if (enabled) {
+    if (fullscreenWatch && fullscreenWatch !== entry) return;
+    fullscreenWatch = entry;
+  } else if (fullscreenWatch !== entry) return;
+  fullscreenRequestId = token();
+  post({ type: 'fullscreen', epoch: context.epoch, id: fullscreenRequestId, enabled });
+  if (!enabled) {
+    fullscreenWatch = null;
+    entry.player.setHostFullscreen(false);
+    updateVoiceOverlay();
+  }
+}
+
+function createWatchPanel(entry) {
+  const panel = $('watch-template').content.firstElementChild.cloneNode(true);
+  panel.dataset.publisher = String(entry.peer);
+  const elements = Object.fromEntries([...panel.querySelectorAll('[id]')].map(element => [element.id, element]));
+  const startMuted = watches.size > 0;
+  for (const [part, element] of Object.entries(elements)) {
+    element.dataset.part = part;
+    if (startMuted) element.id = part + '-' + entry.peer;
+  }
+  for (const attribute of ['aria-labelledby', 'aria-describedby', 'aria-controls', 'for']) {
+    for (const element of [panel, ...panel.querySelectorAll('[' + attribute + ']')]) {
+      const value = element.getAttribute(attribute);
+      if (value) element.setAttribute(attribute, value.split(' ').map(id => elements[id]?.id || id).join(' '));
+    }
+  }
+  entry.elements = elements;
+  entry.localize = localizedView(panel);
+  const label = control => t('{control} ({name})', { control, name: elements['watch-title'].textContent });
+  entry.label = label;
+  entry.player = new LivePlayer({
+    video: elements.remote, section: panel, mute: elements.mute,
+    volume: elements.volume, audio: elements['remote-audio'], level: elements['audio-level'], fullscreen: elements.fullscreen,
+    volumeMenu: elements['volume-menu'], menuVolume: elements['menu-volume'], volumeValue: elements['volume-value'],
+    enableVideo: elements['enable-video'], translate: t, label, startMuted, report,
+    requestHostFullscreen: enabled => setWatchFullscreen(entry, enabled)
+  });
+  elements.unwatch.addEventListener('click', () => {
+    unwatch(entry);
+    status(stream ? 'Sharing your screen.' : watches.size ? 'Receiving screen.' : 'Ready.');
+  });
+  elements.fill.addEventListener('click', () => {
+    panel.classList.toggle('fill-video');
+    renderFill(entry);
+  });
+  $('watch-cards').append(panel);
+  entry.localize();
+}
+
+function placeVoiceControls(fullscreen) {
+  const first = watches.size === 1 ? watches.values().next().value : null;
+  const entry = fullscreen ?? first;
+  const controls = $('voice-controls');
+  const stop = entry?.elements.unwatch.parentElement;
+  const target = stop?.parentElement ?? $('watch-section');
+  if (controls.parentElement !== target) {
+    if (stop) stop.after(controls);
+    else target.append(controls);
+  }
+}
+
 function captureAudioState() {
   const sound = stream?.getAudioTracks().some(track => track.readyState === 'live');
   const source = captureAudio?.published;
@@ -393,20 +469,25 @@ function captureAudioState() {
 }
 function connectionPhase(entry, phase) {
   entry.phase = entry.pc?.connectionState === 'connected' ? 'Live' : phase;
-  if (watching === entry && entry.pc?.connectionState !== 'connected') {
-    watchStatus(phase);
+  if (watches.get(entry.peer) === entry && entry.pc?.connectionState !== 'connected') {
+    watchStatus(entry, phase);
     status(phase);
   }
 }
+function viewerDetails(entry) {
+  return { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
+    answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
+    media: entry.media || null, note: t(entry.note) || null, result: translatedError(entry.result) || null };
+}
 function connectionDetails() {
-  const entry = watching || lastConnection;
+  const viewers = [...watches.values()].map(viewerDetails);
   return {
-    build: '0.9.11', role: t(watching ? 'viewer' : stream ? 'sharer' : 'idle'),
+    build: '0.9.12', role: t(watches.size ? (stream ? 'sharing and watching' : 'viewer') : stream ? 'sharer' : 'idle'),
+    serverStreamLimit: relayMaxStreams,
     captureAudio,
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',
-    viewer: entry ? { phase: t(entry.phase), requestAcknowledged: !!entry.requestAcknowledged,
-      answerAcknowledged: !!entry.answerAcknowledged, network: entry.snapshot || rtcSummary(entry.pc),
-      media: entry.media || null, note: t(entry.note) || null, result: translatedError(entry.result) || null } : null,
+    viewer: viewers[0] ?? (lastConnection ? viewerDetails(lastConnection) : null),
+    viewers,
     outgoing: [...outgoing.values()].map(item => ({ phase: t(item.phase), network: rtcSummary(item.pc) })),
     recentOutgoing: recentOutgoing.map(item => ({ ...item, phase: t(item.phase), note: t(item.note), result: translatedError(item.result) })),
     signaling: { queuedPackets: signaler.queue.length, awaitingAcknowledgment: signaler.pending.size, incomingMessages: signaler.assemblies.size }
@@ -414,17 +495,18 @@ function connectionDetails() {
 }
 function refreshDetails() {
   $('connection-report').value = JSON.stringify(connectionDetails(), null, 2);
-  $('connection-advice').textContent = translatedError(watching?.result || lastConnection?.result
+  $('connection-advice').textContent = translatedError(lastConnection?.result
     || 'Copy these details from both clients after a failed connection attempt.');
 }
 
 function render() {
   document.documentElement.classList.toggle('native-pane', context.nativePane === true);
-  document.documentElement.classList.toggle('watching', watching !== null);
+  document.documentElement.classList.toggle('watching', watches.size > 0);
+  document.documentElement.classList.toggle('multi-stream', relayMaxStreams > 1);
   document.documentElement.classList.toggle('sharing', stream !== null);
   $('source-picker').hidden = !nativePickerHost;
   $('picker-status').textContent = t(captureSource ? 'Starting screen sharing…' : 'Choose a window or screen');
-  $('leave-picker').hidden = nativePickerHost?.canCancel !== true || !!captureSource || !!stream || !!watching;
+  $('leave-picker').hidden = nativePickerHost?.canCancel !== true || !!captureSource || !!stream || watches.size > 0;
   const liveShares = context.connected && context.peers.some(peer => liveSession(peer.id));
   $('idle-title').textContent = t(capturePending ? (captureSource ? 'Starting screen sharing…' : 'Choose a window or screen')
     : !context.connected ? 'Not connected' : liveShares ? 'Screen shares available' : 'No one is sharing');
@@ -465,23 +547,32 @@ function render() {
   $('framerate').disabled = capturePending && !stream;
   $('sound').disabled = !!stream || capturePending;
   const audioMode = $('sound').value;
-  $('audio-note').hidden = !context.connected || audioMode === 'off' || !!stream || !!watching || capturePending;
+  $('audio-note').hidden = !context.connected || audioMode === 'off' || !!stream || capturePending
+    || (watches.size > 0 && audioMode !== 'system');
   $('audio-note').textContent = t(audioMode === 'system' ? 'System audio includes Mumble and other apps.' :
     'Choose a window and enable application audio in the picker.');
   $('preview-section').hidden = !stream;
   const connectedViewers = [...outgoing.values()].filter(x => x.pc.connectionState === 'connected').length;
   $('viewers').textContent = context.serverRelay ? t('Server relay · 8 max')
     : t('{watching} watching · {connecting} connecting · 4 max', { watching: connectedViewers, connecting: outgoing.size - connectedViewers });
-  $('watch-section').hidden = !watching;
-  player.setSourceSuspended(watchedSourceState(watching));
-  const stopLabel = t(watching?.pc?.connectionState === 'connected' ? 'Stop watching' : 'Cancel');
-  $('unwatch').querySelector('span').textContent = stopLabel;
-  $('unwatch').setAttribute('aria-label', stopLabel);
-  $('unwatch').title = stopLabel;
-  $('idle-pane').hidden = !!stream || !!watching;
-  $('workspace').classList.toggle('both', !!stream && !!watching);
-  player.hostFullscreenAvailable = context.nativeFullscreen === true;
-  captureAudioState(); player.sync();
+  $('watch-section').hidden = watches.size === 0;
+  $('watch-cards').classList.toggle('multi-view', watches.size > 1);
+  $('idle-pane').hidden = !!stream || watches.size > 0;
+  $('workspace').classList.toggle('both', !!stream && watches.size > 0);
+  for (const entry of watches.values()) {
+    const { elements, player, peer } = entry;
+    elements['watch-title'].textContent = context.peers.find(person => person.id === peer)?.name || t('Watching');
+    player.setSourceSuspended(watchedSourceState(entry));
+    const stopLabel = t(entry.pc?.connectionState === 'connected' ? 'Stop watching' : 'Cancel');
+    elements.unwatch.querySelector('span').textContent = stopLabel;
+    elements.unwatch.setAttribute('aria-label', entry.label(stopLabel));
+    elements.unwatch.title = stopLabel;
+    elements.volume.setAttribute('aria-label', entry.label(t('Stream volume')));
+    player.hostFullscreenAvailable = context.nativeFullscreen === true;
+    renderFill(entry);
+    player.sync();
+  }
+  captureAudioState();
   $('empty').hidden = !context.connected || context.peers.length !== 0;
   for (const [id, row] of userRows) if (!context.peers.some(peer => peer.id === id)) {
     row.remove(); userRows.delete(id);
@@ -502,11 +593,11 @@ function render() {
     detail.hidden = !!available;
     const button = row.querySelector('button');
     button.hidden = !available;
-    button.textContent = t(watching?.peer === peer.id ? (watching.pc?.connectionState === 'connected' ? 'Watching' : 'Connecting…') : 'Watch');
+    const watched = watches.get(peer.id);
+    button.textContent = t(watched ? (watched.pc?.connectionState === 'connected' ? 'Watching' : 'Connecting…') : 'Watch');
     button.title = t("Watch {name}'s screen", { name: peer.name });
-    button.disabled = watching?.peer === peer.id;
     button.onclick = () => { if (available) void watch(peer.id, info.session).catch(report); };
-    row.classList.toggle('watching', watching?.peer === peer.id);
+    row.classList.toggle('watching', !!watched);
     if ($('people').children[index] !== row) $('people').insertBefore(row, $('people').children[index] || null);
   });
 }
@@ -520,17 +611,24 @@ const talkingIcons = ['', 'talking_on.svg', 'talking_whisper.svg', 'talking_alt.
 const talkingStates = ['passive', 'talking', 'whispering', 'shouting', 'muted'];
 const talkingLabels = ['', 'Talking', 'Whispering', 'Shouting', 'Talking while muted'];
 let lastOverlay = '';
+let currentOverlay = null;
 function updateVoiceOverlay() {
-  const overlay = $('voice-overlay');
-  if (!watching || !player.isFullscreen()) {
-    if (lastOverlay) overlay.replaceChildren();
+  const fullscreen = [...watches.values()].find(entry => entry.player.isFullscreen());
+  for (const entry of watches.values()) entry.player.section.inert = !!fullscreen && entry !== fullscreen;
+  placeVoiceControls(fullscreen);
+  const overlay = fullscreen?.elements['voice-overlay'];
+  if (overlay !== currentOverlay) {
+    currentOverlay?.replaceChildren();
+    currentOverlay = overlay;
     lastOverlay = '';
-    return;
   }
+  if (!overlay) return;
   const people = [{ id: context.localUser, name: t('You') }, ...context.peers].map(person => ({
-    ...person, voice: context.speakers?.[person.id] ?? 0, sharing: person.id === watching.peer || !!liveSession(person.id)
+    ...person, voice: context.speakers?.[person.id] ?? 0, sharing: person.id === context.localUser
+      ? !!shareSession && (!context.serverRelay || relayLive)
+      : person.id === fullscreen.peer || !!liveSession(person.id)
   }));
-  people.sort((a, b) => Number(b.id === watching.peer) - Number(a.id === watching.peer)
+  people.sort((a, b) => Number(b.id === fullscreen.peer) - Number(a.id === fullscreen.peer)
     || a.name.localeCompare(b.name, language) || a.id - b.id);
   const key = JSON.stringify(people);
   if (key === lastOverlay) return;
@@ -589,7 +687,7 @@ function stopLocal(announce = true, hidePane = true) {
   preparedVideo = null;
   if (relayPublisher) {
     relayPublisher.close(); relayPublisher = null;
-    if (announce) stopRelay();
+    if (announce) stopRelay('publish');
   }
   previous?.getTracks().forEach(t => t.stop());
   if (source !== previous) source?.getTracks().forEach(t => t.stop());
@@ -599,28 +697,49 @@ function stopLocal(announce = true, hidePane = true) {
     if (announce) void send(id, { type: 'bye', session });
   }
   if (session && announce && context.connected) signaler.announce('');
-  if (hidePane && previous && !watching) presentScreenShare(false);
+  if (hidePane && previous && !watches.size) presentScreenShare(false);
   render();
 }
-function unwatch(notify = true, hidePane = true) {
-  const previous = watching; watching = null;
-  if (previous) {
-    lastConnection = { phase: previous.phase, media: previous.media, requestAcknowledged: previous.requestAcknowledged,
-      answerAcknowledged: previous.answerAcknowledged, note: previous.note, result: previous.result, snapshot: rtcSummary(previous.pc) };
-    previous.lifetime.abort();
-    clearTimeout(previous.timeout); previous.pc?.close();
-    if (notify && previous.relay) stopRelay();
-    else if (notify) void send(previous.peer, { type: 'leave', session: previous.session });
-    if (hidePane && !stream) presentScreenShare(false);
+function unwatch(entry, notify = true, hidePane = true) {
+  if (!entry || watches.get(entry.peer) !== entry) return;
+  watches.delete(entry.peer);
+  const { player } = entry;
+  const restoreFocus = player.section.contains(document.activeElement);
+  lastConnection = { phase: entry.phase, media: entry.media, requestAcknowledged: entry.requestAcknowledged,
+    answerAcknowledged: entry.answerAcknowledged, note: entry.note, result: entry.result, snapshot: rtcSummary(entry.pc) };
+  entry.lifetime.abort();
+  clearTimeout(entry.timeout);
+  entry.pc?.close();
+  if (notify && entry.relay) stopRelay('watch', entry.peer);
+  else if (notify) void send(entry.peer, { type: 'leave', session: entry.session });
+  if (fullscreenWatch === entry) setWatchFullscreen(entry, false);
+  if (player.section.contains($('voice-controls'))) $('watch-section').append($('voice-controls'));
+  player.dispose();
+  player.section.remove();
+  if (hidePane && !stream && !watches.size && !capturePending && !nativePickerHost) presentScreenShare(false);
+  render();
+  if (restoreFocus && !nativePickerHost) {
+    const next = fullscreenWatch ?? watches.values().next().value;
+    if (next) {
+      next.player.section.scrollIntoView({ block: 'nearest' });
+      next.player.video.focus({ preventScroll: true });
+    } else if (stream) $('stop').focus({ preventScroll: true });
   }
-  player.clear(); render();
 }
 function stopAll() {
-  stopLocal(false); unwatch(false); signaler.reset(); presence.clear();
+  stopLocal(false);
+  for (const entry of watches.values()) unwatch(entry, false, false);
+  signaler.reset();
+  presence.clear();
 }
 
-function stopRelay() {
-  post({ type: 'relay', epoch: context.epoch, body: { id: token(), mode: 'stop' } });
+function stopRelay(role, publisher) {
+  const body = { id: token(), mode: 'stop' };
+  if (relayMaxStreams > 1) {
+    body.role = role;
+    if (role === 'watch') body.publisher = publisher;
+  }
+  post({ type: 'relay', epoch: context.epoch, body });
 }
 async function negotiateRelay(pc, signal, mode, publisher) {
   const description = await createDescription(pc, true, { timeoutMs: 4000, signal });
@@ -675,7 +794,7 @@ async function startShare(onPickerResult) {
     onPickerResult?.('closed');
     return;
   }
-  if (context.serverRelay && watching) {
+  if (context.serverRelay && relayMaxStreams === 1 && watches.size) {
     status('This server allows one live share at a time. Wait for the current share to end.');
     onPickerResult?.('closed');
     return;
@@ -806,30 +925,48 @@ async function startShare(onPickerResult) {
 }
 
 function receiveTracks(entry) {
+  const { player } = entry;
   const remote = new MediaStream();
   entry.pc.addEventListener('track', ({ track }) => {
-    if (watching !== entry) return;
+    if (watches.get(entry.peer) !== entry) return;
     remote.addTrack(track);
-    if ($('remote').srcObject !== remote) $('remote').srcObject = remote;
+    if (player.video.srcObject !== remote) player.video.srcObject = remote;
     track.addEventListener('ended', () => {
-      if (watching !== entry) return;
-      if (track.kind === 'video') { unwatch(); status('The screen share ended.'); }
+      if (watches.get(entry.peer) !== entry) return;
+      if (track.kind === 'video') { unwatch(entry); status('The screen share ended.'); }
       else player.sync();
     }, { signal: entry.lifetime.signal });
-    void player.play({ retryAudio: track.kind === 'audio' }); player.sync();
+    void player.play({ retryAudio: track.kind === 'audio' });
+    player.sync();
   }, { signal: entry.lifetime.signal });
 }
 
 async function watch(peer, session) {
   if (!context.peers.some(p => p.id === peer) || !isToken(session)) return;
-  if (context.serverRelay && capturePending) { status('Finish choosing a share source before watching.'); return; }
-  if (context.serverRelay && stream) { status('Stop sharing before watching another screen.'); return; }
-  unwatch(true, false);
+  const existing = watches.get(peer);
+  if (existing?.session === session) {
+    existing.player.section.scrollIntoView({ block: 'nearest' });
+    existing.player.video.focus({ preventScroll: true });
+    return;
+  }
+  if (context.serverRelay && capturePending && !stream) { status('Finish choosing a share source before watching.'); return; }
+  if (context.serverRelay && relayMaxStreams === 1 && stream) {
+    status('Stop sharing before watching another screen.');
+    return;
+  }
+  if (relayMaxStreams === 1) unwatch(watches.values().next().value, true, false);
+  else {
+    if (existing) unwatch(existing, true, false);
+    if (watches.size >= relayMaxStreams) {
+      status('Stop watching one stream before opening another.');
+      return;
+    }
+  }
   const entry = { peer, session, lifetime: new AbortController(), pc: null, timeout: null, audioEnergy: 0, audioDuration: 0,
     requestAcknowledged: false, answerAcknowledged: false, phase: 'Sending screen request…' };
-  watching = entry;
+  createWatchPanel(entry);
+  watches.set(peer, entry);
   presentScreenShare(true);
-  $('watch-title').textContent = context.peers.find(p => p.id === peer)?.name || t('Watching');
   connectionPhase(entry, 'Sending screen request…');
   render();
   if (context.serverRelay) {
@@ -844,33 +981,34 @@ async function watch(peer, session) {
       monitorRelay(pc, entry.lifetime.signal, {
         connected() {
           entry.phase = 'Connected';
-          watchStatus('Waiting for video…');
+          watchStatus(entry, 'Waiting for video…');
           status('Connected to the server relay.');
           render();
         },
         interrupted() { connectionPhase(entry, 'Reconnecting to the server relay…'); },
         failed() {
           entry.result = 'The server media connection failed. Check that the server media UDP port is reachable.';
-          unwatch(true, false); status(entry.result);
+          unwatch(entry, true, false);
+          status(entry.result);
         }
       });
       await negotiateRelay(pc, entry.lifetime.signal, 'watch', peer);
     }
     catch (error) {
-      if (watching === entry) { entry.result = error.message; unwatch(true, false); report(error); }
+      if (watches.get(entry.peer) === entry) { entry.result = error.message; unwatch(entry, true, false); report(error); }
     }
     return;
   }
   entry.timeout = setTimeout(() => {
-    if (watching === entry) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(); status(entry.result); }
+    if (watches.get(entry.peer) === entry) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(entry); status(entry.result); }
   }, 90000);
   try {
     await signaler.send(peer, { type: 'request', session });
-    if (watching !== entry) return;
+    if (watches.get(entry.peer) !== entry) return;
     entry.requestAcknowledged = true;
     if (!entry.pc) connectionPhase(entry, 'Request received; waiting for the sharer…');
   } catch (error) {
-    if (watching === entry) { entry.result = 'The screen request could not be delivered through Mumble. ' + error.message; unwatch(false); status(entry.result); }
+    if (watches.get(entry.peer) === entry) { entry.result = 'The screen request could not be delivered through Mumble. ' + error.message; unwatch(entry, false); status(entry.result); }
   }
 }
 
@@ -923,48 +1061,56 @@ async function handleSignal(peer, message) {
     return;
   }
   if (message.type === 'leave') { if (outgoing.get(peer)?.session === session) closeOutgoing(peer); return; }
-  if (watching?.peer !== peer || watching.session !== session) return;
-  const entry = watching;
-  if (message.type === 'reject') { unwatch(false); status(typeof message.reason === 'string' ? message.reason.slice(0, 200) : 'Share unavailable.'); return; }
-  if (message.type === 'bye') { unwatch(false); status('The screen share ended.'); return; }
+  const entry = watches.get(peer);
+  if (entry?.session !== session) return;
+  if (message.type === 'reject') { unwatch(entry, false); status(typeof message.reason === 'string' ? message.reason.slice(0, 200) : 'Share unavailable.'); return; }
+  if (message.type === 'bye') { unwatch(entry, false); status('The screen share ended.'); return; }
   if (message.type !== 'offer' || entry.pc || message.description?.type !== 'offer' || typeof message.description.sdp !== 'string') return;
   entry.requestAcknowledged = true;
   connectionPhase(entry, 'Offer received; gathering network addresses…');
   const pc = new RTCPeerConnection(context.rtcConfig); entry.pc = pc;
   receiveTracks(entry);
   pc.addEventListener('connectionstatechange', () => {
-    if (watching !== entry) return;
-    if (pc.connectionState === 'connected') { clearTimeout(entry.timeout); entry.phase = 'Live'; watchStatus('Live'); status('Receiving screen.'); render(); }
-    if (pc.connectionState === 'disconnected') { watchStatus('Reconnecting…'); status('Screen connection interrupted.'); }
-    if (['failed', 'closed'].includes(pc.connectionState)) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(false); status(entry.result); }
+    if (watches.get(entry.peer) !== entry) return;
+    if (pc.connectionState === 'connected') { clearTimeout(entry.timeout); entry.phase = 'Live'; watchStatus(entry, 'Live'); status('Receiving screen.'); render(); }
+    if (pc.connectionState === 'disconnected') { watchStatus(entry, 'Reconnecting…'); status('Screen connection interrupted.'); }
+    if (['failed', 'closed'].includes(pc.connectionState)) { entry.result = setupFailure(entry, context.rtcConfig); unwatch(entry, false); status(entry.result); }
   });
   try {
     await pc.setRemoteDescription(message.description);
     await pc.addIceCandidate(null);
     const sdp = await createDescription(pc, false, { progress: text => { entry.note = text; }, signal: entry.lifetime.signal });
-    if (watching === entry) {
+    if (watches.get(entry.peer) === entry) {
       connectionPhase(entry, 'Sending connection reply…');
       await signaler.send(peer, { type: 'answer', session, description: sdp });
-      if (watching === entry) { entry.answerAcknowledged = true; connectionPhase(entry, 'Messages exchanged; checking the network path…'); }
+      if (watches.get(entry.peer) === entry) { entry.answerAcknowledged = true; connectionPhase(entry, 'Messages exchanged; checking the network path…'); }
     }
-  } catch (e) { if (watching === entry) { entry.result = e.message; unwatch(); report(e); } }
+  } catch (e) { if (watches.get(entry.peer) === entry) { entry.result = e.message; unwatch(entry); report(e); } }
 }
 
 function updateContext(next) {
   const changed = next.epoch !== context.epoch;
-  const closePreviousPane = changed && (stream || watching);
+  const closePreviousPane = changed && (stream || watches.size);
   if (changed) {
     nativePickerHost = null;
     stopAll();
+    relayMaxStreams = 1;
+    relayCapabilityId = null;
+    fullscreenRequestId = null;
   }
   const oldPeers = new Set(context.peers.map(p => p.id));
   context = next;
   if (closePreviousPane) presentScreenShare(false);
   if (changed && context.nativePane) post({ type: 'paneReady', epoch: context.epoch });
+  if (changed && context.connected && context.serverRelay) {
+    relayCapabilityId = token();
+    post({ type: 'relay', epoch: context.epoch, body: { id: relayCapabilityId, mode: 'capabilities' } });
+  }
   applyLocale(next.locale);
   applyTheme();
   for (const id of oldPeers) if (!context.peers.some(p => p.id === id)) {
-    closeOutgoing(id); if (watching?.peer === id) unwatch(false);
+    closeOutgoing(id);
+    unwatch(watches.get(id), context.serverRelay);
     signaler.removePeer(id); presence.delete(id);
   }
   if (changed) status(context.connected ? 'Ready.' : 'Join a Mumble channel to share.');
@@ -984,8 +1130,19 @@ bridge?.addEventListener('message', event => {
   if (message.type === 'packet' && message.epoch === context.epoch && context.peers.some(p => p.id === message.sender))
     void signaler.receive(message.sender, message.packet).catch(report);
   if (message.type === 'error' && typeof message.message === 'string') status(message.message);
-  if (message.type === 'fullscreen') {
-    player.setHostFullscreen(message.enabled === true);
+  if (message.type === 'fullscreenResult' && message.epoch === context.epoch && message.id === fullscreenRequestId) {
+    fullscreenRequestId = null;
+    if (fullscreenWatch) {
+      const entry = fullscreenWatch;
+      if (message.enabled !== true) fullscreenWatch = null;
+      entry.player.setHostFullscreen(message.enabled === true);
+      updateVoiceOverlay();
+    }
+  }
+  if (message.type === 'fullscreen' && !fullscreenRequestId && message.enabled === false && fullscreenWatch) {
+    const entry = fullscreenWatch;
+    fullscreenWatch = null;
+    entry.player.setHostFullscreen(false);
     updateVoiceOverlay();
   }
   if (message.type === 'speaker' && message.epoch === context.epoch) {
@@ -994,12 +1151,19 @@ bridge?.addEventListener('message', event => {
     else delete context.speakers[message.user];
     updateVoiceOverlay();
   }
-  if (message.type === 'watchPeer') {
+  if (message.type === 'watchPeer' && message.epoch === context.epoch) {
     const session = liveSession(message.user);
-    if (session && watching?.peer !== message.user) void watch(message.user, session);
+    if (session) void watch(message.user, session).catch(report);
   }
-  if (message.type === 'relay') {
+  if (message.type === 'relay' && message.epoch === context.epoch) {
     const body = message.body;
+    if (relayCapabilityId && body?.id === relayCapabilityId && body.type === 'capabilities') {
+      relayCapabilityId = null;
+      if (Number.isInteger(body.maxStreams) && body.maxStreams > 1) {
+        relayMaxStreams = Math.min(maxWatchStreams, body.maxStreams);
+        render();
+      }
+    }
     const request = relayRequests.get(body?.id);
     if (request && body.type === 'answer' && typeof body.sdp === 'string') request.resolve({ type: 'answer', sdp: body.sdp });
     if (request && body.type === 'error' && typeof body.error === 'string') request.reject(new Error(body.error));
@@ -1007,7 +1171,7 @@ bridge?.addEventListener('message', event => {
 });
 $('share').addEventListener('click', () => void startShare());
 $('leave-picker').addEventListener('click', () => {
-  if (nativePickerHost?.canCancel && !captureSource && !stream && !watching) {
+  if (nativePickerHost?.canCancel && !captureSource && !stream && !watches.size) {
     post({ type: 'cancelPicker', epoch: context.epoch });
   }
 });
@@ -1021,22 +1185,18 @@ if (bridge) Object.defineProperty(window, 'mumbleRequestScreenShare', { value: (
   } else void startShare(finish);
 } });
 $('stop').addEventListener('click', () => { stopLocal(); status('Screen sharing stopped.'); });
-$('unwatch').addEventListener('click', () => { unwatch(); status(stream ? 'Sharing your screen.' : 'Ready.'); });
 $('sound').addEventListener('change', () => { persistCapturePreferences(); render(); });
 $('resolution').addEventListener('change', updateCaptureLimits);
 $('framerate').addEventListener('change', updateCaptureLimits);
-function renderFill() {
-  const fill = $('watch-section').classList.contains('fill-video');
-  $('fill').setAttribute('aria-pressed', String(fill));
+function renderFill(entry) {
+  const fill = entry.player.section.classList.contains('fill-video');
+  const button = entry.elements.fill;
+  button.setAttribute('aria-pressed', String(fill));
   const label = t(fill ? 'Fit video' : 'Fill video');
-  $('fill').querySelector('span').textContent = label;
-  $('fill').setAttribute('aria-label', label);
-  $('fill').title = t(fill ? 'Show the entire source image' : 'Fill the display by cropping the video edges');
+  button.querySelector('span').textContent = label;
+  button.setAttribute('aria-label', entry.label(label));
+  button.title = t(fill ? 'Show the entire source image' : 'Fill the display by cropping the video edges');
 }
-$('fill').addEventListener('click', () => {
-  $('watch-section').classList.toggle('fill-video');
-  renderFill();
-});
 for (const [id, control, key] of [['voice-mute', 'mute', 'voiceMuted'], ['voice-deafen', 'deafen', 'voiceDeafened']]) {
   $(id).addEventListener('click', () => post({ type: 'voiceControl', epoch: context.epoch, control, enabled: !context[key] }));
 }
@@ -1048,14 +1208,11 @@ $('copy-details').addEventListener('click', () => {
 });
 $('preview').addEventListener('contextmenu', event => event.preventDefault());
 let readingStats = false;
-setInterval(async () => {
-  if ($('connection-dialog').open) refreshDetails();
-  const entry = watching;
-  if (!entry?.pc || readingStats) return;
-  readingStats = true;
+async function updateWatchStats(entry) {
+  if (!entry.pc) return;
   try {
     const stats = await entry.pc.getStats();
-    if (watching !== entry) return;
+    if (watches.get(entry.peer) !== entry) return;
     let audioLevel = 0;
     for (const item of stats.values()) if (item.type === 'inbound-rtp' && !item.isRemote) {
       if (item.kind === 'audio') {
@@ -1071,15 +1228,21 @@ setInterval(async () => {
         entry.previousVideo = item;
         const sourceState = watchedSourceState(entry);
         if (sourceState && entry.pc.connectionState === 'connected') {
-          watchStatus(sourceState === 'minimized' ? 'Window minimized' : 'Video unavailable');
+          watchStatus(entry, sourceState === 'minimized' ? 'Window minimized' : 'Video unavailable');
         } else if (entry.media.framesDecoded > 0 && entry.pc.connectionState === 'connected') {
           if (entry.phase !== 'Live') { entry.phase = 'Live'; status('Receiving screen.'); }
-          watchStatus('Live', entry.media);
+          watchStatus(entry, 'Live', entry.media);
         }
       }
     }
-    $('audio-level').value = Math.max(0, Math.min(1, audioLevel * 4));
+    entry.elements['audio-level'].value = Math.max(0, Math.min(1, audioLevel * 4));
   } catch { /* A closed or replaced peer has no stats to display. */ }
+}
+setInterval(async () => {
+  if ($('connection-dialog').open) refreshDetails();
+  if (readingStats || !watches.size) return;
+  readingStats = true;
+  try { await Promise.all([...watches.values()].map(updateWatchStats)); }
   finally { readingStats = false; }
 }, 1000);
 setInterval(() => signaler.tick(), 100);

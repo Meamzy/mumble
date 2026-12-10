@@ -10,6 +10,7 @@ param(
     [string] $VisualStudioInstance,
     [string] $WindowsSdkRoot,
     [switch] $ConfigureOnly,
+    [switch] $ClientPatch,
     [ValidateRange(1, 128)] [int] $Parallel = [Math]::Min(6, [Environment]::ProcessorCount)
 )
 
@@ -25,7 +26,10 @@ foreach ($file in @('screen-share\CMakeLists.txt', 'src\murmur\ScreenShareRelay.
         throw "The integrated Mumble source tree is missing $file in $source."
     }
 }
-if (!$BuildRoot) { $BuildRoot = Join-Path $source 'out\screen-share-x64' }
+if (!$BuildRoot) {
+    $buildDirectory = if ($ClientPatch) { 'out\windows-client-patch-build' } else { 'out\screen-share-x64' }
+    $BuildRoot = Join-Path $source $buildDirectory
+}
 $build = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $deps = (Resolve-Path -LiteralPath $DepsRoot).Path
 $toolchain = (Resolve-Path -LiteralPath $VcpkgToolchain).Path
@@ -62,10 +66,24 @@ $odbc = Get-ChildItem -LiteralPath (Join-Path $WindowsSdkRoot 'Lib') -Directory 
     Select-Object -First 1
 if (!$odbc) { throw 'Expected um\x64\odbc32.lib under the Windows SDK Lib directory.' }
 
+$clientPatchOptions = @()
+if ($ClientPatch) {
+    $sdkVersion = (Get-Item -LiteralPath $odbc).Directory.Parent.Parent.Name
+    $fxc = Join-Path $WindowsSdkRoot "bin\$sdkVersion\x64\fxc.exe"
+    $signature = Get-AuthenticodeSignature -LiteralPath $fxc
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation(,|$)') {
+        throw 'Expected the signed Microsoft FXC tool in the selected Windows SDK.'
+    }
+    $version = Get-Content -LiteralPath (Join-Path $feature 'installer\revision.json') -Raw | ConvertFrom-Json
+    $revision = $version.windowsPatchFileRevision
+    $clientPatchOptions = @('-Dupdate=ON', '-Doverlay=ON', '-Doverlay-xcompile=OFF', '-Dg15=ON', '-Dg15-helper=OFF',
+        "-DFXC:FILEPATH=$fxc", "-DMUMBLE_WINDOWS_FILE_REVISION=$revision")
+}
+
 $common = @(
     '-S', $source, '-G', 'Visual Studio 17 2022', '-A', 'x64',
     '-DBUILD_NUMBER=939', '-DCMAKE_BUILD_TYPE=Release', '-Dstatic=ON', '-Dtests=OFF', '-Dpackaging=OFF',
-    '-Dupdate=OFF', '-Doverlay=OFF', '-Dg15=OFF', '-Dice=OFF', '-Dplugins=OFF',
+    '-Dupdate=OFF', '-Doverlay=OFF', '-Dg15=OFF', '-Dg15-helper=ON', '-DMUMBLE_WINDOWS_FILE_REVISION=', '-Dice=OFF', '-Dplugins=OFF',
     '-Dwarnings-as-errors=OFF', '-Dlto=OFF', '-DVCPKG_MANIFEST_INSTALL=OFF',
     '-DVCPKG_TARGET_TRIPLET=x64-windows-static-md', "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
     "-DPYTHON_INTERPRETER:FILEPATH=$pythonExe", "-DLIB_ODBC32:FILEPATH=$odbc",
@@ -76,11 +94,12 @@ if ($VisualStudioInstance) {
     $instance = (Resolve-Path -LiteralPath $VisualStudioInstance).Path
     $common += "-DCMAKE_GENERATOR_INSTANCE=$instance"
 }
-foreach ($component in @('client', 'server')) {
+$components = if ($ClientPatch) { @('client') } else { @('client', 'server') }
+foreach ($component in $components) {
     $directory = Join-Path $build $component
     if ($component -eq 'client') {
         $target = 'mumble'
-        $options = @('-Dclient=ON', '-Dserver=OFF', '-Dtranslations=ON')
+        $options = @('-Dclient=ON', '-Dserver=OFF', '-Dtranslations=ON') + $clientPatchOptions
     } else {
         $target = 'mumble-server'
         $options = @('-Dclient=OFF', '-Dserver=ON')

@@ -296,7 +296,7 @@ def verify_russian_client(package, work, port, digest, launch):
             'label[for=framerate]': 'Частота кадров',
         }.items():
             assert page.evaluate(f'document.querySelector({json.dumps(selector)}).textContent.trim()') == expected
-        assert page.evaluate("document.querySelector('#fullscreen').getAttribute('aria-label')") == 'Во весь экран'
+        assert page.evaluate("document.querySelector('#details').title") == 'Сведения о подключении'
         labels = native_user_labels(client.pid)
         assert 'Поделиться экраном' in labels, labels
         (work / 'russian-ui.json').write_text(json.dumps({'locale': 'ru', 'nativeToolbar': True, 'embeddedPane': True}))
@@ -446,6 +446,54 @@ def constrain_media_paths(page, media_port, unreachable_port):
         };
         window.RTCPeerConnection.prototype = Original.prototype;
     })""" + f'({json.dumps({"mediaPort": media_port, "unreachablePort": unreachable_port})})')
+
+
+def verify_concurrent_streams(pages, media_port, unreachable_port):
+    alice, bob, carol, david = pages[:4]
+    # Alice is sharing the fixture and Bob is watching. The other publishers
+    # use independent generated canvases so they never need an OS picker.
+    for page, color in zip((bob, carol, david), ('#c83c3c', '#348c55', '#335bc1')):
+        if not page.evaluate('!!window.__routeChecks'):
+            constrain_media_paths(page, media_port, unreachable_port)
+        page.evaluate("""(color => {
+            navigator.mediaDevices.getDisplayMedia = async () => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 854; canvas.height = 480;
+                const draw = canvas.getContext('2d');
+                const stream = canvas.captureStream(0);
+                const track = stream.getVideoTracks()[0];
+                const settings = track.getSettings.bind(track);
+                track.getSettings = () => ({ ...settings(), displaySurface: 'monitor' });
+                let frame = 0;
+                const timer = setInterval(() => {
+                    if (track.readyState !== 'live') { clearInterval(timer); return; }
+                    draw.fillStyle = color; draw.fillRect(0, 0, 854, 480);
+                    draw.fillStyle = 'white'; draw.fillRect((frame++ * 7) % 754, 210, 100, 60);
+                    track.requestFrame();
+                }, 50);
+                return stream;
+            };
+            document.querySelector('#sound').value = 'off';
+            document.querySelector('#resolution').value = '480';
+            document.querySelector('#share').click();
+        })(""" + json.dumps(color) + ')', gesture=True)
+        page.wait("document.querySelector('#status').textContent === 'Sharing through the Mumble server.'")
+    for name in ('Bob', 'Carol', 'David'):
+        button = """[...document.querySelectorAll('#people tr')].find(row =>
+            row.querySelector('strong').textContent === %s)?.querySelector('button')""" % json.dumps(name)
+        alice.wait(f"{button}?.textContent === 'Watch' && !({button}).hidden", timeout=30)
+        alice.evaluate(f"({button}).click()", gesture=True)
+    videos = """[...document.querySelectorAll('.watch-pane video')].filter(video => video.videoWidth && video.currentTime > 0)"""
+    alice.wait(f"({videos}).length === 3", timeout=30)
+    assert bob.evaluate("document.querySelector('#remote').videoWidth >= 640"), 'Bob lost playback while sharing'
+    alice.evaluate("""[...document.querySelectorAll('.watch-pane')].find(pane =>
+        pane.querySelector('h2').textContent === 'Bob').querySelector('[data-part=unwatch]').click()""", gesture=True)
+    alice.wait(f"({videos}).length === 2")
+    assert bob.evaluate("document.querySelector('#remote').videoWidth >= 640"), 'Stopping Bob’s tile stopped Alice’s publication'
+    alice.evaluate("document.querySelector('#stop').click()", gesture=True)
+    bob.wait("document.querySelector('#watch-section').hidden")
+    alice.wait(f"document.querySelector('#preview-section').hidden && ({videos}).length === 2")
+    print('PASS: four concurrent publishes, three watches while sharing, and independent stop controls', flush=True)
 
 
 def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False, hold_open=True,
@@ -783,10 +831,6 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             assert pages[0].evaluate("window.__demoSurface === 'window'")
             assert pages[0].evaluate("""window.__demoCaptureOptions.audio && window.__demoCaptureOptions.systemAudio === 'include' &&
                 window.__demoCaptureOptions.windowAudio === 'system'""")
-            pages[1].evaluate("""window.__demoWatchedStream = document.querySelector('#remote').srcObject;
-                window.mumbleRequestScreenShare();""")
-            assert pages[1].evaluate("""document.querySelector('#remote').srcObject === window.__demoWatchedStream &&
-                document.querySelector('#status').textContent.includes('one live share at a time')""")
             assert USER32.GetWindowLongW(source_window, -16) & 0x00C40000, 'Initial fixture should have a window frame'
             framed_pixels = check_capture_edges(pages[1], source_window)
             assert 1800 <= framed_pixels['width'] <= 1920 and 1000 <= framed_pixels['height'] <= 1080, framed_pixels
@@ -853,10 +897,10 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 return stop.left < controls.left + controls.width / 4 &&
                     fullscreen.right > controls.right - controls.width / 4;
             })()""")
-            bob.wait("document.querySelector('#watch-section').classList.contains('controls-idle')", timeout=6)
+            bob.wait("document.querySelector('#remote').closest('.watch-pane').classList.contains('controls-idle')", timeout=6)
             assert bob.evaluate("document.querySelector('#remote').getBoundingClientRect().height >= innerHeight - 2")
             bob.evaluate("document.querySelector('#remote').dispatchEvent(new PointerEvent('pointermove', {bubbles:true}))")
-            assert bob.evaluate("!document.querySelector('#watch-section').classList.contains('controls-idle')")
+            assert bob.evaluate("!document.querySelector('#remote').closest('.watch-pane').classList.contains('controls-idle')")
             bob.evaluate("document.querySelector('#fill').click()", gesture=True)
             assert bob.evaluate("getComputedStyle(document.querySelector('#remote')).objectFit === 'cover'")
             bob.evaluate("document.querySelector('#fill').click()", gesture=True)
@@ -955,9 +999,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             (work / 'playback-solo.json').write_text(json.dumps(single_playback, indent=2))
             print(f'PLAYBACK WITH ONE VIEWER: {single_playback}', flush=True)
             for (client, name, _), page in zip(clients[2:], pages[2:]):
-                page.evaluate("""(() => { const volume = document.querySelector('#volume');
-                    volume.value = 0; volume.dispatchEvent(new Event('input'));
-                })()""")
+                page.evaluate("localStorage.setItem('mumble-screenshare.volume', JSON.stringify({volume: 0, muted: true}))")
                 USER32.PostMessageW(docked_panel(client.pid), 0x8000 + 6, publisher, 0)
                 page.wait("document.querySelector('#remote').videoWidth >= 640 && document.querySelector('#remote').currentTime > 0")
                 print(f'PASS: {name} joined the active share', flush=True)
@@ -1055,7 +1097,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             pages[0].evaluate('window.__demoMusic()')
             bob.evaluate("document.querySelector('#fullscreen').click()", gesture=True)
             bob.wait("document.documentElement.classList.contains('host-fullscreen') && Math.abs(innerHeight - screen.height) <= 2")
-            bob.wait("document.querySelector('#watch-section').classList.contains('controls-idle')", timeout=6)
+            bob.wait("document.querySelector('#remote').closest('.watch-pane').classList.contains('controls-idle')", timeout=6)
             fullscreen_image = bob.call('Page.captureScreenshot', {'format':'png'})['data']
             (work / 'Fullscreen.png').write_bytes(base64.b64decode(fullscreen_image))
             bob.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))", gesture=True)
@@ -1100,7 +1142,9 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                     time.sleep(.2)
                 print(f'NATIVE CLIENT AUDIO: decoded non-silent signal received={audio_received}; generatedSource={generated_audio}', flush=True)
             else: print('NATIVE AUDIO NOT PASSED: WebView2 did not supply an audio track for the selected window.', flush=True)
-        (work / 'result.json').write_text(json.dumps({'connectedClients': len(clients) + int(preview), 'stockClientJoined': preview, 'serverMediaPort': media_port if preview else None, 'realMumbleSignaling': True, 'realWindowCapture': True, 'videoReceived': True,
+        if preview and not hold_open:
+            verify_concurrent_streams(pages, media_port, blackhole.getsockname()[1])
+        (work / 'result.json').write_text(json.dumps({'multiStreamTested': preview and not hold_open, 'connectedClients': len(clients) + int(preview), 'stockClientJoined': preview, 'serverMediaPort': media_port if preview else None, 'realMumbleSignaling': True, 'realWindowCapture': True, 'videoReceived': True,
                                                      'builtInScreenShare': preview, 'previewSeconds': preview_seconds if preview else None,
                                                      'watchSeconds': watch_seconds if preview else None,
                                                      'simultaneousViewersTested': len(playback) if preview else 1,

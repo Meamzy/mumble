@@ -1,6 +1,6 @@
 services:
   mumble:
-    image: mumble-screen-share/server:0.9.10
+    image: mumble-screen-share/server:0.9.12
     platform: linux/amd64
     build: .
     environment:

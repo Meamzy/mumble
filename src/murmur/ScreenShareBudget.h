@@ -46,6 +46,7 @@ constexpr std::size_t MaxMediaPacket = 4096;
 constexpr std::size_t DatagramOverhead = 64;
 constexpr unsigned DefaultEgressKbps = 80000;
 constexpr unsigned MinimumEgressKbps = 1000;
+constexpr unsigned MaximumEgressKbps = 320000;
 
 struct ProcessBudget {
     RateBudget egress;
@@ -53,7 +54,8 @@ struct ProcessBudget {
     RateBudget offers{0, 12, std::chrono::milliseconds(1500)};
 
     explicit ProcessBudget(unsigned egressKbps)
-        : egress(static_cast<std::size_t>(egressKbps) * 125, 20000, std::chrono::milliseconds(500)),
+        : egress(static_cast<std::size_t>(egressKbps) * 125, (std::max)(egressKbps, DefaultEgressKbps) / 4,
+                 std::chrono::milliseconds(500)),
           repair(static_cast<std::size_t>(egressKbps) * 125 / 10, 1500, std::chrono::milliseconds(500)) {}
 };
 }

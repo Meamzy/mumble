@@ -1,0 +1,26 @@
+#include <windows.h>
+
+1 RT_MANIFEST "@CMAKE_CURRENT_SOURCE_DIR@/Setup.manifest"
+101 RCDATA "@PATCH_DIRECTORY@/ScreenShare.msp"
+
+VS_VERSION_INFO VERSIONINFO
+  FILEVERSION @SCREEN_SHARE_VERSION_NUMBERS@,@SETUP_REVISION@
+  PRODUCTVERSION @SCREEN_SHARE_VERSION_NUMBERS@,0
+  FILEOS VOS_NT_WINDOWS32
+  FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Mumble Screen Share Setup"
+      VALUE "FileVersion", "@SCREEN_SHARE_VERSION@.@SETUP_REVISION@"
+      VALUE "ProductName", "Mumble Screen Share"
+      VALUE "ProductVersion", "@SCREEN_SHARE_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

@@ -22,7 +22,7 @@ std::shared_ptr<screen_share::ProcessBudget> screenShareProcessBudget() {
         bool ok = false;
         const auto kbps = qEnvironmentVariableIntValue(setting, &ok);
         if (!ok || kbps < static_cast<int>(screen_share::MinimumEgressKbps) ||
-            kbps > static_cast<int>(screen_share::DefaultEgressKbps)) return {};
+            kbps > static_cast<int>(screen_share::MaximumEgressKbps)) return {};
         return std::make_shared<screen_share::ProcessBudget>(static_cast<unsigned>(kbps));
     }();
     return budget;
@@ -105,8 +105,23 @@ void Server::screenShareMessage(ServerUser *user, const std::string &data) {
     };
     try {
         const auto mode = request.at("mode").get<std::string>();
-        if (mode == "stop") { screenShareLeave(session); return; }
-        if (mode != "publish" && mode != "watch") return;
+        auto selectedPublisher = [&request]() -> std::optional<unsigned> {
+            const auto value = request.find("publisher");
+            if (value == request.end() || !value->is_number_unsigned()) return std::nullopt;
+            const auto number = value->get<uint64_t>();
+            if (!number || number > (std::numeric_limits<unsigned>::max)()) return std::nullopt;
+            return static_cast<unsigned>(number);
+        };
+        if (mode == "stop") {
+            if (!screenShareRelay) return;
+            if (!request.contains("role")) screenShareLeave(session);
+            else if (request["role"] == "publish") screenShareRelay->stopPublishing(session);
+            else if (request["role"] == "watch") {
+                if (const auto publisher = selectedPublisher()) screenShareRelay->stopWatching(session, *publisher);
+            }
+            return;
+        }
+        if (mode != "publish" && mode != "watch" && mode != "capabilities") return;
         if (!secureScreenShareSignaling(*user)) {
             reply({{"type", "error"}, {"error", "Screen sharing requires a Mumble connection using TLS 1.2 or newer."}});
             return;
@@ -127,36 +142,42 @@ void Server::screenShareMessage(ServerUser *user, const std::string &data) {
         };
         auto recheck = [this, canAccess, canPublish] {
             screenShareRelay->prune();
-            const auto *active = screenShareRelay->broadcast();
-            if (!active) return;
-            if (!canPublish(qhUsers.value(active->publisher), active->channel)) {
-                screenShareLeave(active->publisher);
-                return;
-            }
-            for (auto it = active->viewers.begin(); it != active->viewers.end();) {
-                const auto viewer = (it++)->first;
-                if (!canAccess(qhUsers.value(viewer), active->channel)) screenShareLeave(viewer);
+            const auto &streams = screenShareRelay->broadcasts();
+            for (auto it = streams.begin(); it != streams.end();) {
+                const auto &active = *(it++);
+                const auto publisher = active.first;
+                const auto &broadcast = *active.second;
+                if (!canPublish(qhUsers.value(publisher), broadcast.channel)) {
+                    screenShareRelay->stopPublishing(publisher);
+                    continue;
+                }
+                for (auto viewer = broadcast.viewers.begin(); viewer != broadcast.viewers.end();) {
+                    const auto id = (viewer++)->first;
+                    if (!canAccess(qhUsers.value(id), broadcast.channel)) screenShareRelay->stopWatching(id, publisher);
+                }
             }
         };
         if (!canAccess(user, channel)) {
             reply({{"type", "error"}, {"error", "You need permission to enter this channel to share or watch a screen."}});
             return;
         }
-        if (mode == "publish" && !canPublish(user, channel)) {
+        if (mode == "capabilities") {
+            reply({{"type", "capabilities"}, {"maxStreams", screen_share::MaxStreams}});
+            return;
+        }
+        const bool publishing = mode == "publish";
+        if (publishing && !canPublish(user, channel)) {
             reply({{"type", "error"}, {"error", "You need permission to speak in this channel to share your screen."}});
             return;
         }
+        const auto target = publishing ? std::optional<unsigned>(session) : selectedPublisher();
+        if (!target) return;
+        const auto publisher = *target;
         if (!screenShareRelay) screenShareRelay = std::make_shared<screen_share::Relay>(budget);
         recheck();
-        unsigned int publisher = session;
-        if (mode == "watch") {
-            const auto &value = request.at("publisher");
-            if (!value.is_number_unsigned() || value.get<uint64_t>() > (std::numeric_limits<unsigned int>::max)()) return;
-            publisher = value.get<unsigned int>();
-        }
         const auto &sdp = request.at("sdp").get_ref<const std::string &>();
-        auto pending = screenShareRelay->offer(session, channel, publisher, mode == "publish", sdp, *endpoint);
-        if (mode == "publish") {
+        auto pending = screenShareRelay->offer(session, channel, publisher, publishing, sdp, *endpoint);
+        if (publishing) {
             auto *timer = new QTimer(user);
             timer->setTimerType(Qt::PreciseTimer);
             connect(timer, &QTimer::timeout, timer, [timer, current = std::weak_ptr<screen_share::Member>(pending), recheck] {
@@ -170,10 +191,14 @@ void Server::screenShareMessage(ServerUser *user, const std::string &data) {
             timer->start(1000);
         }
         waitForScreenShareAnswer(user, pending, 160, reply,
-                                 [this, session, expected = std::weak_ptr<screen_share::Member>(pending)] {
-            if (const auto member = expected.lock(); member && screenShareRelay)
-                screenShareRelay->leave(session, member.get());
+                                 [this, session, publisher, publishing, expected = std::weak_ptr<screen_share::Member>(pending)] {
+            if (const auto member = expected.lock(); member && screenShareRelay) {
+                if (publishing) screenShareRelay->stopPublishing(session, member.get());
+                else screenShareRelay->stopWatching(session, publisher, member.get());
+            }
         });
+    } catch (const screen_share::RelayRefusal &error) {
+        reply({{"type", "error"}, {"error", error.what()}});
     } catch (const std::exception &) {
         reply({{"type", "error"}, {"error", "The server refused this share. Check the channel, viewer count and media port."}});
     }

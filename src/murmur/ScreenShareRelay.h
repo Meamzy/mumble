@@ -23,6 +23,13 @@ constexpr std::size_t MaxSignal = 24576;
 constexpr rtc::SSRC VideoSsrc = 42;
 constexpr rtc::SSRC AudioSsrc = 43;
 constexpr std::size_t MaxViewers = 8;
+constexpr std::size_t MaxStreams = 4;
+constexpr std::size_t PublisherIngressBytesPerSecond = 1250000;
+constexpr std::size_t PublisherIngressPacketsPerSecond = 2500;
+
+struct RelayRefusal : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 constexpr auto MinKeyframeInterval = std::chrono::milliseconds(250);
 
 struct MediaEndpoint {
@@ -92,9 +99,10 @@ inline bool validControl(const rtc::Message &message) {
 }
 
 struct Broadcast {
-    unsigned publisher;
     unsigned channel;
     std::shared_ptr<Member> source;
+    RateBudget publisherIngress{PublisherIngressBytesPerSecond, PublisherIngressPacketsPerSecond,
+                                std::chrono::milliseconds(500)};
     const std::shared_ptr<RateBudget> ingress;
     const std::shared_ptr<ProcessBudget> process;
     std::map<unsigned, std::shared_ptr<Member>> viewers;
@@ -103,13 +111,14 @@ struct Broadcast {
     std::mutex keyframeMutex;
     std::optional<Clock::time_point> lastKeyframeRequest;
 
-    Broadcast(unsigned user, unsigned room, std::shared_ptr<Member> sender, std::shared_ptr<RateBudget> input,
+    Broadcast(unsigned room, std::shared_ptr<Member> sender, std::shared_ptr<RateBudget> input,
               std::shared_ptr<ProcessBudget> shared)
-        : publisher(user), channel(room), source(std::move(sender)), ingress(std::move(input)),
+        : channel(room), source(std::move(sender)), ingress(std::move(input)),
           process(std::move(shared)) {}
 
-    bool takeIngress(std::size_t size) const {
-        return source->active && size <= MaxMediaPacket && ingress->take(size + DatagramOverhead);
+    bool takeIngress(std::size_t size) {
+        const auto cost = size + DatagramOverhead;
+        return source->active && size <= MaxMediaPacket && publisherIngress.take(cost) && ingress->take(cost);
     }
 
     bool takeEgress(std::size_t size, std::size_t copies = 1) const {
@@ -410,14 +419,16 @@ public:
     std::shared_ptr<Member> offer(unsigned user, unsigned channel, unsigned publisher,
                                   bool publish, const std::string &sdp, const MediaEndpoint &endpoint) {
         prune();
-        if (!publish && (!stream || publisher == user || stream->publisher != publisher || stream->channel != channel)) {
-            throw std::runtime_error("The publisher is not sharing in your channel.");
+        const auto current = streams.find(publish ? user : publisher);
+        auto broadcast = current == streams.end() ? nullptr : current->second;
+        if (!publish && (!broadcast || publisher == user || broadcast->channel != channel)) {
+            throw RelayRefusal("The publisher is not sharing in your channel.");
         }
-        if (publish && stream && stream->publisher != user) {
-            throw std::runtime_error("A screen share is already active.");
+        if (publish && !broadcast && streams.size() >= MaxStreams) {
+            throw RelayRefusal("This server already has four live screen shares.");
         }
-        if (!publish && stream->viewers.size() >= MaxViewers && !stream->viewers.count(user)) {
-            throw std::runtime_error("This share has reached its viewer limit.");
+        if (!publish && broadcast->viewers.size() >= MaxViewers && !broadcast->viewers.count(user)) {
+            throw RelayRefusal("This screen share already has eight viewers.");
         }
         if (sdp.empty() || sdp.size() > MaxSignal) throw std::runtime_error("Unexpected offer size.");
         for (std::size_t i = 0; i < sdp.size(); ++i) {
@@ -478,16 +489,15 @@ public:
         if (!publish) videoAnswer.addSSRC(VideoSsrc, "mumble", "screen-share", "screen");
         member->video.track = member->connection->addTrack(videoAnswer);
         if (audio) {
-            const bool available = accepts(*audio) && (publish || stream->source->audio.payload >= 0);
+            const bool available = accepts(*audio) && (publish || broadcast->source->audio.payload >= 0);
             rtc::Description::Audio audioAnswer(audio->mid(), available ? direction : rtc::Description::Direction::Inactive);
             member->audio.payload = available ? audioPayload : -1;
             audioAnswer.addOpusCodec(audioPayload, "minptime=10;stereo=1;sprop-stereo=1");
             if (!publish && available) audioAnswer.addSSRC(AudioSsrc, "mumble", "screen-share", "audio");
             member->audio.track = member->connection->addTrack(audioAnswer);
         }
-        std::shared_ptr<Broadcast> broadcast = stream;
         if (publish) {
-            broadcast = std::make_shared<Broadcast>(user, channel, member, ingress, process);
+            broadcast = std::make_shared<Broadcast>(channel, member, ingress, process);
             receive(member->video, broadcast, &Member::video, VideoSsrc);
             if (member->audio.payload >= 0) receive(member->audio, broadcast, &Member::audio, AudioSsrc);
         } else {
@@ -501,10 +511,11 @@ public:
         member->connection->setRemoteDescription(remote);
         member->connection->setLocalDescription(rtc::Description::Type::Answer);
         if (publish) {
-            leave(user);
-            stream = std::move(broadcast);
-        }
-        else {
+            auto &slot = streams[user];
+            auto previous = std::move(slot);
+            slot = std::move(broadcast);
+            if (previous) closeBroadcast(*previous);
+        } else {
             auto &slot = broadcast->viewers[user];
             auto previous = std::move(slot);
             if (previous) previous->active = false;
@@ -515,44 +526,61 @@ public:
         return member;
     }
 
-    void leave(unsigned user, const Member *expected = nullptr) {
-        if (!stream) return;
-        if (stream->publisher == user) {
-            if (expected && stream->source.get() != expected) return;
-            auto stopped = std::move(stream);
-            stopped->source->active = false;
-            for (auto &entry : stopped->viewers) entry.second->active = false;
-            for (auto &entry : stopped->viewers) close(entry.second);
-            close(stopped->source);
-            return;
-        }
-        const auto entry = stream->viewers.find(user);
-        if (entry == stream->viewers.end() || (expected && entry->second.get() != expected)) return;
+    void stopPublishing(unsigned publisher, const Member *expected = nullptr) {
+        const auto entry = streams.find(publisher);
+        if (entry == streams.end() || (expected && entry->second->source.get() != expected)) return;
+        auto stopped = std::move(entry->second);
+        streams.erase(entry);
+        closeBroadcast(*stopped);
+    }
+
+    void stopWatching(unsigned user, unsigned publisher, const Member *expected = nullptr) {
+        const auto active = streams.find(publisher);
+        if (active == streams.end()) return;
+        auto &broadcast = *active->second;
+        const auto entry = broadcast.viewers.find(user);
+        if (entry == broadcast.viewers.end() || (expected && entry->second.get() != expected)) return;
         auto viewer = std::move(entry->second);
         viewer->active = false;
-        stream->viewers.erase(entry);
-        stream->updateDestinations();
+        broadcast.viewers.erase(entry);
+        broadcast.updateDestinations();
         close(viewer);
     }
 
+    void leave(unsigned user) {
+        stopPublishing(user);
+        for (const auto &entry : streams) stopWatching(user, entry.first);
+    }
+
     void prune() {
-        if (!stream) return;
         const auto now = Clock::now();
-        if (stream->source->expired(now)) {
-            leave(stream->publisher);
-            return;
-        }
-        for (auto it = stream->viewers.begin(); it != stream->viewers.end(); ) {
-            const auto current = it++;
-            if (current->second->expired(now)) leave(current->first);
+        for (auto it = streams.begin(); it != streams.end();) {
+            const auto &active = *(it++);
+            const auto publisher = active.first;
+            auto &broadcast = *active.second;
+            if (broadcast.source->expired(now)) {
+                stopPublishing(publisher);
+                continue;
+            }
+            for (auto viewer = broadcast.viewers.begin(); viewer != broadcast.viewers.end();) {
+                const auto current = viewer++;
+                if (current->second->expired(now)) stopWatching(current->first, publisher);
+            }
         }
     }
 
-    const Broadcast *broadcast() const { return stream.get(); }
+    const auto &broadcasts() const { return streams; }
 
-    ~Relay() { if (stream) leave(stream->publisher); }
+    ~Relay() { while (!streams.empty()) stopPublishing(streams.begin()->first); }
 
 private:
+    static void closeBroadcast(Broadcast &broadcast) {
+        broadcast.source->active = false;
+        for (auto &entry : broadcast.viewers) entry.second->active = false;
+        for (auto &entry : broadcast.viewers) close(entry.second);
+        close(broadcast.source);
+    }
+
     static void receive(const MediaTrack &media, const std::shared_ptr<Broadcast> &broadcast,
                         MediaTrack Member::*kind, rtc::SSRC ssrc) {
         media.track->setMediaHandler(std::make_shared<PublisherSession>(broadcast, kind, ssrc));
@@ -567,7 +595,8 @@ private:
     }
     const std::shared_ptr<ProcessBudget> process;
     const std::shared_ptr<RateBudget> ingress = std::make_shared<RateBudget>(
-        1250000, 2500, std::chrono::milliseconds(500));
-    std::shared_ptr<Broadcast> stream;
+        MaxStreams * PublisherIngressBytesPerSecond, MaxStreams * PublisherIngressPacketsPerSecond,
+        std::chrono::milliseconds(500));
+    std::map<unsigned, std::shared_ptr<Broadcast>> streams;
 };
 }

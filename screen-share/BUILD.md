@@ -74,6 +74,26 @@ python -B .\screen-share\tests\mumble_native_smoke.py validate `
 
 For a manual two-client session, use `desktop` with the same ZIP arguments. Open the reported `Launch Both.cmd` inside the test environment. Run `.\screen-share\tests\Verify-DesktopPicker.ps1 -BuildRoot .\out\screen-share-validation` there to check the native picker. Follow the [release checks](PRODUCTION.md) for cross-network playback using the Docker kit.
 
+### Build the in-place Windows client setup
+
+This setup targets the original Mumble 1.5.939 x64 installed in `Program Files\Mumble\client` on Windows 10 version 1607 or newer. It verifies all three stock binaries, saves them in `archived\` next to the client, and applies an embedded Windows Installer patch. To return to stock, open the same setup EXE and select **Remove Screen Share**. Windows Installer restores the stock files and setup verifies them. A later installation reuses the first verified archive.
+
+Compile with `-ClientPatch` to retain stock overlay and Logitech LCD support. The patch reuses the installed helpers and plugins. Keep `windowsPatchFileRevision` in `screen-share/installer/revision.json` increasing independently of the release version.
+
+```powershell
+.\screen-share\scripts\Build-Windows.ps1 -DepsRoot .\screen-share\.deps -VcpkgToolchain $toolchain -MediaSource ..\libdatachannel -ClientPatch
+python -B .\screen-share\scripts\Package-Windows-Patch.py `
+  --stock-msi $officialClientMsi `
+  --client-build .\out\windows-client-patch-build\client\Release `
+  --sdk-bin $versionedWindowsSdkBin `
+  --cmake $visualStudioCmake `
+  --out .\out\windows-client-patch\packages
+```
+
+Pass the original signed **client MSI** from the official Windows x64 bundle. `$versionedWindowsSdkBin` is the folder under the SDK's `bin` directory that contains `x86\MsiMsp.exe`. `$visualStudioCmake` is the signed CMake executable bundled with Visual Studio Build Tools. The packager checks the stock MSI signature and SHA-256, verifies the embedded files against the build, and stages an administrative-image application. It writes one setup EXE to `--out` and prints its SHA-256. A restricted build shell can verify the patch contents while Windows Installer requires elevation for the staged application.
+
+Before a public release, validate the double-click setup, archive, normal launch, and update removal on a disposable installed copy. Sign the release and provide the Windows client license notices that accompany the ZIP distribution.
+
 ## Linux server
 
 The native CMake target uses the Linux Qt5 and OpenSSL libraries. The shell script builds the server only with the pinned libdatachannel checkout from the build steps above. Use CMake 3.21 or newer for bundled libSRTP.

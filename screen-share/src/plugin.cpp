@@ -19,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include <cstring>
@@ -141,7 +142,15 @@ struct State {
     std::optional<uint64_t> pageContextEpoch;
     std::optional<uint64_t> pickerEpoch;
     uint64_t reopenBrowserAt = 0, lastBrowserRecovery = 0;
-    bool relayRequested = false;
+    bool relayPublishing = false;
+    std::set<mumble_userid_t> relayWatching;
+
+    bool hasRelayActivity() const { return relayPublishing || !relayWatching.empty(); }
+    void clearRelayActivity() {
+        relayPublishing = false;
+        relayWatching.clear();
+    }
+
     bool recoveringBrowser = false;
     std::optional<mumble_userid_t> pendingWatch;
     std::map<mumble_userid_t, mumble_talking_state_t> speakers;
@@ -272,15 +281,18 @@ json context() {
              {"nativeDark", state->screenShareDark && state->screenShareDark()}, {"speakers", std::move(speakers)},
              {"voiceMuted", state->voiceMuted}, {"voiceDeafened", state->voiceDeafened} };
 }
+void setFullscreen(bool enabled, bool notify = true);
+
 void invalidateScope() {
     if (!state) return;
     if (state->setScreenShareLive) state->setScreenShareLive(nullptr, 0);
     state->pendingWatch.reset();
     state->shareRequestDeadline = 0;
+    state->clearRelayActivity();
+    setFullscreen(false);
     cancelPickerForScopeChange();
     state->pageContextEpoch.reset();
     state->speakers.clear();
-    state->relayRequested = false;
     ++state->epoch; state->connected = false; state->connection = -1; state->channel = -1;
     state->peers = json::array();
     post(context());
@@ -333,7 +345,8 @@ void refresh(bool force = false, bool updateMembers = true) {
     if (changedChannel) {
         ++state->epoch;
         state->speakers.clear();
-        state->relayRequested = false;
+        state->clearRelayActivity();
+        setFullscreen(false);
         state->pendingWatch.reset();
         state->shareRequestDeadline = 0;
         cancelPickerForScopeChange();
@@ -365,7 +378,7 @@ void dispatchPendingWatch() {
     if (!state->ready || !state->pendingWatch) return;
     const auto peer = *state->pendingWatch;
     state->pendingWatch.reset();
-    if (currentPeer(peer)) post({{"type", "watchPeer"}, {"user", peer}});
+    if (currentPeer(peer)) post({{"type", "watchPeer"}, {"epoch", std::to_string(state->epoch)}, {"user", peer}});
 }
 void sendPacket(const json& message) {
     refresh();
@@ -396,16 +409,33 @@ void sendRelay(const json& message) {
     refresh(false, false);
     if (!state->connected || !state->serverRelay || !message.contains("body") || !message["body"].is_object()
         || message.value("epoch", std::string()) != std::to_string(state->epoch)) return;
-    const auto bytes = message["body"].dump();
+    const auto &body = message["body"];
+    const auto bytes = body.dump();
     if (bytes.size() > RelayLimit) return;
     const auto result = api.sendData(pluginID, state->connection, &state->user, 1,
         reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), RelayID);
     if (result == MUMBLE_STATUS_OK) {
-        const auto mode = message["body"].value("mode", std::string{});
-        if (mode == "watch" || mode == "publish") state->relayRequested = true;
-        if (mode == "stop") state->relayRequested = false;
+        const bool hadRelayActivity = state->hasRelayActivity();
+        const auto mode = body.value("mode", std::string{});
+        const auto role = body.value("role", std::string{});
+        if (mode == "publish") state->relayPublishing = true;
+        else if (mode == "stop" && !body.contains("role")) state->clearRelayActivity();
+        else if (mode == "stop" && role == "publish") state->relayPublishing = false;
+        else if (mode == "watch" || (mode == "stop" && role == "watch")) {
+            const auto target = body.find("publisher");
+            if (target == body.end() || !target->is_number_unsigned()) return;
+            const auto publisher = target->get<uint64_t>();
+            if (!publisher || publisher > UINT32_MAX) return;
+            const auto peer = static_cast<mumble_userid_t>(publisher);
+            if (mode == "watch") state->relayWatching.insert(peer);
+            else state->relayWatching.erase(peer);
+        }
+        if (state->pickerAnchor && state->pickerEpoch == state->epoch && hadRelayActivity != state->hasRelayActivity()) {
+            post({{"type", "pickerHost"}, {"epoch", std::to_string(state->epoch)}, {"active", true},
+                  {"canCancel", !state->hasRelayActivity()}});
+        }
     } else {
-        post({{"type", "relay"}, {"body", {{"id", message["body"].value("id", std::string())},
+        post({{"type", "relay"}, {"epoch", std::to_string(state->epoch)}, {"body", {{"id", body.value("id", std::string())},
             {"type", "error"}, {"error", utf8(screenText(L"Could not send the media offer through Mumble.",
                                                         L"Не удалось отправить запрос на подключение к трансляции."))}}}});
     }
@@ -451,13 +481,13 @@ void clearPickerPlacement(bool restoreFocus) {
     if (owner && GetAncestor(previousFocus, GA_ROOT) == owner &&
         GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == owner) SetFocus(previousFocus);
 }
-void setFullscreen(bool enabled) {
+void setFullscreen(bool enabled, bool notify) {
     if (!state || enabled == state->fullscreen) return;
     if (state->dockHost) {
         if (!state->screenShareFullscreen || !state->screenShareFullscreen(enabled)) return;
         state->fullscreen = enabled;
         resizeBrowser();
-        post({{"type", "fullscreen"}, {"enabled", enabled}});
+        if (notify) post({{"type", "fullscreen"}, {"enabled", enabled}});
         return;
     }
     const auto window = state->window;
@@ -479,11 +509,17 @@ void setFullscreen(bool enabled) {
             SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOZORDER);
     }
     resizeBrowser();
-    post({ {"type", "fullscreen"}, {"enabled", state->fullscreen} });
+    if (notify) post({ {"type", "fullscreen"}, {"enabled", state->fullscreen} });
 }
 void closeBrowser() {
     trace("closeBrowser");
     if (!state) return;
+    const bool stopMedia = state->alive && state->connected && state->hasRelayActivity();
+    state->clearRelayActivity();
+    if (stopMedia) {
+        sendRelay({{"epoch", std::to_string(state->epoch)},
+            {"body", {{"id", "000000000000000000000000"}, {"mode", "stop"}}}});
+    }
     if (state->setScreenShareLive) state->setScreenShareLive(nullptr, 0);
     setFullscreen(false);
     ++state->browserGeneration;
@@ -564,7 +600,7 @@ bool preparePickerView() {
     }
     state->pickerAnchor = anchor;
     post({{"type", "pickerHost"}, {"epoch", std::to_string(state->epoch)}, {"active", true},
-          {"canCancel", state->serverRelay && !state->relayRequested}});
+          {"canCancel", state->serverRelay && !state->hasRelayActivity()}});
     if (!SetWindowPos(anchor, HWND_TOP, 0, 0, bounds.right, bounds.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
         trace("Could not show the source picker host " + std::to_string(GetLastError()));
         return false;
@@ -577,11 +613,6 @@ bool preparePickerView() {
 void recoverBrowser(uint64_t generation) {
     if (!state || !state->alive || generation != state->browserGeneration) return;
     const bool pickerRequested = state->shareRequestDeadline || state->pickerEpoch;
-    if (state->relayRequested && state->connected) {
-        sendRelay({{"epoch", std::to_string(state->epoch)},
-            {"body", {{"id", "000000000000000000000000"}, {"mode", "stop"}}}});
-    }
-    state->relayRequested = false;
     state->stoppedAnnouncement = state->connected;
     closeBrowser();
     const auto now = GetTickCount64();
@@ -872,7 +903,7 @@ void createController(const std::shared_ptr<State>& current) {
                             }
                         }
                         if (message["type"] == "cancelPicker" && active->pickerAnchor && active->pickerEpoch == active->epoch &&
-                            active->serverRelay && !active->relayRequested &&
+                            active->serverRelay && !active->hasRelayActivity() &&
                             message.value("epoch", std::string{}) == std::to_string(active->epoch)) {
                             trace("Native share picker canceled from Mumble");
                             reopenAfterPickerCancellation();
@@ -905,7 +936,15 @@ void createController(const std::shared_ptr<State>& current) {
                             if (control == "deafen") api.requestLocalUserDeaf(pluginID, enabled);
                             refresh();
                         }
-                        if (message["type"] == "fullscreen" && message.contains("enabled") && message["enabled"].is_boolean()) setFullscreen(message["enabled"].get<bool>());
+                        if (message["type"] == "fullscreen" && message.value("epoch", std::string{}) == std::to_string(active->epoch)
+                            && message.contains("enabled") && message["enabled"].is_boolean()) {
+                            const auto id = message.value("id", std::string{});
+                            if (id.size() == 24) {
+                                setFullscreen(message["enabled"].get<bool>(), false);
+                                post({{"type", "fullscreenResult"}, {"epoch", std::to_string(active->epoch)}, {"id", id},
+                                      {"enabled", active->fullscreen}});
+                            }
+                        }
                     } catch (...) { /* Invalid page messages never cross the native boundary. */ }
                     return S_OK;
                 }).Get(), &eventToken);
@@ -1076,7 +1115,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             if (state && state->ready && state->connected && packet->connection == state->connection) {
                 if (packet->relay && state->serverRelay && packet->sender == state->user) {
                     auto body = json::parse(packet->body, nullptr, false);
-                    if (body.is_object()) post({{"type", "relay"}, {"body", std::move(body)}});
+                    if (body.is_object()) post({{"type", "relay"}, {"epoch", std::to_string(state->epoch)}, {"body", std::move(body)}});
                 } else if (!packet->relay && currentPeer(packet->sender))
                     post({ {"type", "packet"}, {"epoch", std::to_string(state->epoch)}, {"sender", packet->sender}, {"packet", packet->body} });
             }
@@ -1137,7 +1176,7 @@ extern "C" void __cdecl mumble_screenShareRequestShareV1() {
 }
 
 MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAPIVersion() { return {1, 2, 0}; }
-MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 11}; }
+MUMBLE_PLUGIN_EXPORT mumble_version_t MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getVersion() { return {0, 9, 12}; }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getName() { return wrap("Mumble Screenshare"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getAuthor() { return wrap("Mumble Screenshare contributors"); }
 MUMBLE_PLUGIN_EXPORT MumbleStringWrapper MUMBLE_PLUGIN_CALLING_CONVENTION mumble_getDescription() {

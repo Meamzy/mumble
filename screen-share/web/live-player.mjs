@@ -1,17 +1,21 @@
 // Controls for a live MediaStream: volume and full screen, without file playback.
 export class LivePlayer {
-  constructor({ video, section, mute, volume, volumeMenu, menuVolume, volumeValue, audio, level, fullscreen, enableVideo, translate = text => text, report, requestHostFullscreen }) {
-    Object.assign(this, { video, section, mute, volume, volumeMenu, menuVolume, volumeValue, audio, level, fullscreen, enableVideo, translate, report, requestHostFullscreen });
+  constructor({ video, section, mute, volume, volumeMenu, menuVolume, volumeValue, audio, level, fullscreen, enableVideo, translate = text => text, label, startMuted = false, report, requestHostFullscreen }) {
+    Object.assign(this, { video, section, mute, volume, volumeMenu, menuVolume, volumeValue, audio, level, fullscreen, enableVideo, translate, label, report, requestHostFullscreen });
+    this.events = new AbortController();
+    const scoped = { signal: this.events.signal };
+    this.rememberAudio = !startMuted;
     this.hostFullscreen = false;
     this.hostFullscreenAvailable = false;
+    this.showingFullscreen = false;
     this.userMuted = false;
     this.audioBlocked = false;
     this.videoBlocked = false;
     this.playAttempt = 0;
     this.controlsTimeout = null;
-    this.heldPicture = section.querySelector('#held-picture');
-    this.heldFrame = section.querySelector('#held-frame');
-    this.sourceStatus = section.querySelector('#source-status');
+    this.heldPicture = section.querySelector('[data-part="held-picture"]');
+    this.heldFrame = section.querySelector('[data-part="held-frame"]');
+    this.sourceStatus = section.querySelector('[data-part="source-status"]');
     this.frameStream = null;
     this.firstFrameCallback = null;
     this.framePresented = false;
@@ -22,6 +26,7 @@ export class LivePlayer {
       if (saved && Number.isFinite(saved.volume)) volume.value = String(Math.max(0, Math.min(100, saved.volume)));
       this.userMuted = saved?.muted === true;
     } catch { /* Use the default volume. */ }
+    if (startMuted) this.userMuted = true;
     video.volume = Number(volume.value) / 100;
     if (video.volume > 0) this.lastVolume = Number(volume.value);
     video.muted = this.userMuted;
@@ -50,7 +55,7 @@ export class LivePlayer {
     video.addEventListener('emptied', () => {
       if (!video.srcObject || video.srcObject !== this.frameStream) this.discardHeldFrame();
     });
-    window.addEventListener('pagehide', () => this.discardHeldFrame());
+    window.addEventListener('pagehide', () => this.discardHeldFrame(), scoped);
     if (!video.requestVideoFrameCallback) {
       video.addEventListener('loadeddata', () => { this.framePresented = this.frameStream === video.srcObject; });
     }
@@ -65,25 +70,25 @@ export class LivePlayer {
     });
     document.addEventListener('pointerdown', event => {
       if (!volumeMenu.contains(event.target)) volumeMenu.hidden = true;
-    });
+    }, scoped);
     volumeMenu.addEventListener('focusout', event => {
       if (!volumeMenu.contains(event.relatedTarget)) volumeMenu.hidden = true;
     });
     window.addEventListener('resize', () => {
       if (!volumeMenu.hidden) { volumeMenu.hidden = true; video.focus({ preventScroll: true }); }
-    });
+    }, scoped);
     for (const event of ['pointermove', 'pointerdown', 'keydown', 'focusin']) {
       section.addEventListener(event, () => { if (this.isFullscreen()) this.showControls(); });
     }
     // Media keys or host behavior must not leave a frozen frame looking live.
     video.addEventListener('pause', () => { if (video.srcObject?.active && !this.videoBlocked) void this.play(); });
     enableVideo.addEventListener('click', () => { this.videoBlocked = false; void this.play({ retryAudio: true }); });
-    document.addEventListener('fullscreenchange', () => this.fullscreenChanged());
+    document.addEventListener('fullscreenchange', () => this.fullscreenChanged(), scoped);
     document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (!volumeMenu.hidden) { event.preventDefault(); volumeMenu.hidden = true; video.focus(); }
       else if (this.hostFullscreen) { event.preventDefault(); this.requestHostFullscreen(false); }
-    });
+    }, scoped);
     this.sync();
   }
   openVolumeMenu(x, y) {
@@ -105,6 +110,8 @@ export class LivePlayer {
   }
   fullscreenChanged() {
     const enabled = this.isFullscreen();
+    if (enabled === this.showingFullscreen) return;
+    this.showingFullscreen = enabled;
     this.volumeMenu.hidden = true;
     this.section.classList.toggle('fullscreen', enabled);
     if (enabled) {
@@ -118,6 +125,7 @@ export class LivePlayer {
     this.sync();
   }
   save() {
+    if (!this.rememberAudio) return;
     try { localStorage.setItem('mumble-screenshare.volume', JSON.stringify({ volume: Number(this.volume.value), muted: this.userMuted })); } catch { /* Optional preference. */ }
   }
   hasAudio() { return this.video.srcObject?.getAudioTracks().some(track => track.readyState === 'live') || false; }
@@ -179,7 +187,7 @@ export class LivePlayer {
     this.audio.textContent = this.translate(sound ? (this.audioBlocked ? 'Audio blocked' : muted ? 'Audio muted' : 'Audio') : 'No audio');
     const muteLabel = this.translate(this.audioBlocked ? 'Enable audio' : muted ? 'Unmute stream' : 'Mute stream');
     this.mute.querySelector('span').textContent = muteLabel;
-    this.mute.setAttribute('aria-label', muteLabel);
+    this.mute.setAttribute('aria-label', this.label(muteLabel));
     this.mute.title = muteLabel;
     this.mute.setAttribute('aria-pressed', String(muted || this.audioBlocked));
     this.mute.disabled = !sound; this.volume.disabled = !sound;
@@ -194,7 +202,7 @@ export class LivePlayer {
     this.fullscreen.disabled = !this.video.srcObject || (!this.hostFullscreenAvailable && !document.fullscreenEnabled);
     const fullscreenLabel = this.translate(this.isFullscreen() ? 'Exit full screen' : 'Full screen');
     this.fullscreen.setAttribute('aria-pressed', String(this.isFullscreen()));
-    this.fullscreen.setAttribute('aria-label', fullscreenLabel);
+    this.fullscreen.setAttribute('aria-label', this.label(fullscreenLabel));
     this.fullscreen.title = fullscreenLabel;
     if (!sound) this.level.value = 0;
   }
@@ -244,6 +252,11 @@ export class LivePlayer {
     this.audioBlocked = false; this.videoBlocked = false;
     this.video.muted = this.userMuted;
     this.level.value = 0; this.sync();
+  }
+  dispose() {
+    this.events.abort();
+    this.clear();
+    clearTimeout(this.controlsTimeout);
   }
   setHostFullscreen(enabled) {
     if (enabled === this.hostFullscreen) return;

@@ -186,7 +186,8 @@ set(CMAKE_UNITY_BUILD_BATCH_SIZE 40)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${lto})
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)
 
-if(g15 AND WIN32)
+option(g15-helper "Build the Logitech LCD helper executable on Windows." ON)
+if(g15 AND WIN32 AND g15-helper)
 	add_subdirectory("helpers/g15helper")
 endif()
 
