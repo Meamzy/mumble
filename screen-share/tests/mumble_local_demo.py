@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from cdp_client import CDP
 from mumble_native_smoke import plugin_window, dismiss_startup_dialogs, USER32
-from release_packages import read_windows_package
+from release_packages import read_stock_client, read_windows_package
 from server_package import extract_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -497,7 +497,12 @@ def verify_concurrent_streams(pages, media_port, unreachable_port):
 
 
 def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=False, hold_open=True,
-         *, packages=None, capture_fixture=None):
+         *, packages=None, capture_fixture=None, stock_client_path=None):
+    stock_files = {}
+    if preview and not desktop_clients:
+        if stock_client_path is None:
+            raise ValueError('Integrated validation requires the official stock client path.')
+        stock_files = read_stock_client(stock_client_path)
     identity = subprocess.check_output(['whoami'], text=True).strip()
     if 'codexsandbox' not in identity.lower(): raise RuntimeError('Live demo must remain in the command sandbox')
     release = json.loads((ROOT / 'preview' / 'version.json').read_text(encoding='utf-8')) if preview else None
@@ -531,6 +536,11 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
             directory.mkdir()
             for filename, data in files.items():
                 (directory / filename).write_bytes(data)
+    stock_package = work / 'stock-client'
+    if stock_files:
+        stock_package.mkdir()
+        for filename, data in stock_files.items():
+            (stock_package / filename).write_bytes(data)
     if not desktop_clients:
         publish_session(build, work, desktop=False)
     processes, logs, pages = [], [], []
@@ -627,7 +637,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
                 f'--auto-select-desktop-capture-source={source_title}')
             executable = str(package / 'mumble.exe') if preview else r'C:\Program Files\Mumble\client\mumble.exe'
             if name == 'Stock client':
-                stock_client = launch([r'C:\Program Files\Mumble\client\mumble.exe', '--multiple', '--config', str(client_config),
+                stock_client = launch([str(stock_package / 'mumble.exe'), '--multiple', '--config', str(client_config),
                                        '--default-certificate-dir', str(profile), '--window-title-ext', 'Compatibility check',
                                        f'mumble://Stock@127.0.0.1:{port}/'], profile, environment)
                 continue
@@ -867,6 +877,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         if preview:
             pages[1].wait("[...document.querySelectorAll('#people strong')].some(x => x.textContent === 'Stock')", timeout=15)
             assert stock_client and stock_client.poll() is None
+            print('PASS: hash-verified stock Mumble 1.5.939 x64 joined the relay', flush=True)
             for page in pages[:2]:
                 page.wait("""(async mediaPort => {
                     if (window.__demoPCs.length !== 1) return false;
@@ -1145,6 +1156,7 @@ def main(preview=False, desktop_clients=False, media_port=64740, verify_locale=F
         if preview and not hold_open:
             verify_concurrent_streams(pages, media_port, blackhole.getsockname()[1])
         (work / 'result.json').write_text(json.dumps({'multiStreamTested': preview and not hold_open, 'connectedClients': len(clients) + int(preview), 'stockClientJoined': preview, 'serverMediaPort': media_port if preview else None, 'realMumbleSignaling': True, 'realWindowCapture': True, 'videoReceived': True,
+                                                     'stockClientSha256': hashlib.sha256(stock_files['mumble.exe']).hexdigest() if stock_files else None,
                                                      'builtInScreenShare': preview, 'previewSeconds': preview_seconds if preview else None,
                                                      'watchSeconds': watch_seconds if preview else None,
                                                      'simultaneousViewersTested': len(playback) if preview else 1,

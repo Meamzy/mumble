@@ -482,7 +482,7 @@ function viewerDetails(entry) {
 function connectionDetails() {
   const viewers = [...watches.values()].map(viewerDetails);
   return {
-    build: '0.9.12', role: t(watches.size ? (stream ? 'sharing and watching' : 'viewer') : stream ? 'sharer' : 'idle'),
+    build: '0.9.13', role: t(watches.size ? (stream ? 'sharing and watching' : 'viewer') : stream ? 'sharer' : 'idle'),
     serverStreamLimit: relayMaxStreams,
     captureAudio,
     turnConfigured: hasTurn(context.rtcConfig), icePolicy: context.rtcConfig?.iceTransportPolicy || 'all',

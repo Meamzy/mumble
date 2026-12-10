@@ -12,6 +12,27 @@ BINARIES = {
 }
 
 
+
+STOCK_CLIENT_HASHES = {
+    'mumble.exe': '3f43b55dd220b03ede3bc55a3ef060750906070c191e9abd3aa36563bac8de71',
+    'renamenoise.dll': '9a7c4ba8e208a8600e6c80299fe055c1351ff53d3ee81df380d7953fbebf7638',
+    'speexdsp.dll': '5cc7d191a65900fda95fd5719a46f3f636bd74b774d391e11c294b52cb31052e',
+}
+
+
+def read_stock_client(path):
+    if path.name.lower() != 'mumble.exe':
+        raise ValueError(f'Expected the official Mumble 1.5.939 x64 client executable: {path}')
+    binaries = {}
+    for filename, expected in STOCK_CLIENT_HASHES.items():
+        binary_path = path if filename == 'mumble.exe' else path.with_name(filename)
+        binary = binary_path.read_bytes()
+        if hashlib.sha256(binary).hexdigest() != expected:
+            raise ValueError(f'File does not match the official Mumble 1.5.939 x64 client: {binary_path}')
+        binaries[filename] = binary
+    return binaries
+
+
 def read_windows_package(path, component, release):
     """Return only the verified manifest and executable files for this component."""
     platform = 'windows-x64'

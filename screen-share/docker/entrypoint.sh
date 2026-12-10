@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+config=/etc/mumble/mumble-server.ini
+if [ ! -f "$config" ] || [ ! -r "$config" ]; then
+    printf 'Mount a readable mumble-server.ini at %s.\n' "$config" >&2
+    exit 1
+fi
+
 : "${MUMBLE_SCREEN_SHARE_ADVERTISE_ADDRESS:?Set the IPv4 address reachable by clients}"
 port=${MUMBLE_SCREEN_SHARE_PORT:-64740}
 case "$port" in
@@ -19,4 +25,4 @@ fi
 printf 'Screen-share relay: %s:%s, advertising %s:%s\n' "$bind" "$port" "$MUMBLE_SCREEN_SHARE_ADVERTISE_ADDRESS" "$port"
 export MUMBLE_SCREEN_SHARE_BIND_ADDRESS="$bind"
 export MUMBLE_SCREEN_SHARE_PORT="$port"
-exec /opt/mumble/mumble-server -fg -ini /etc/mumble/mumble-server.ini
+exec /opt/mumble/mumble-server -fg -ini "$config"

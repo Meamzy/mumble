@@ -55,20 +55,22 @@ python .\screen-share\scripts\Package-Windows.py --client-dir .\out\screen-share
 
 ### Validate the Windows packages
 
-Run the harness under the Codex Windows command sandbox with a desktop session and a writable build output directory. Validation uses the WebView2 Runtime, Git for Windows' OpenSSL, and the stock Mumble client. Install Git and the stock client in their default Program Files locations. Build the capture fixture with the same verified SDK inputs.
+Run the harness under the Codex Windows command sandbox with a desktop session and a writable build output directory. Validation uses the WebView2 Runtime and Git for Windows' OpenSSL at its default Program Files path. Build the capture fixture with the same verified SDK inputs.
 
 ```powershell
 cmake -S .\screen-share -B .\out\screen-share-fixtures -A x64 -DBUILD_TESTING=ON
 cmake --build .\out\screen-share-fixtures --config Release --target capture_window
 ```
 
-Pass locally built client and Windows server ZIPs with their adjacent SHA-256 files. The harness verifies each manifest and stages the binaries under `out/screen-share-validation`.
+Pass locally built client and Windows server ZIPs with their adjacent SHA-256 files. Set the stock client path to an official Mumble 1.5.939 x64 executable with both original audio DLLs beside it. The stock files can come from an installation or an administrative extraction of the official client MSI. The harness verifies the three stock hashes and the package manifests, then stages the verified binaries under `out/screen-share-validation`.
 
 ```powershell
 $version = (Get-Content .\screen-share\preview\version.json -Raw | ConvertFrom-Json).version
+$stockClient = 'C:\QA\Mumble-stock-1.5.939\mumble.exe'
 python -B .\screen-share\tests\mumble_native_smoke.py validate `
   --client-package (Join-Path $packages "Mumble-Screen-Share-Client-$version-windows-x64.zip") `
   --server-package (Join-Path $packages "Mumble-Screen-Share-Server-$version-windows-x64.zip") `
+  --stock-client $stockClient `
   --capture-fixture .\out\screen-share-fixtures\Release\capture_window.exe
 ```
 

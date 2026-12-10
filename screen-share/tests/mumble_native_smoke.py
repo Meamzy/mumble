@@ -214,6 +214,7 @@ if __name__ == '__main__':
     parser.add_argument('--client-package', type=Path, help='Windows client ZIP for desktop or validate')
     parser.add_argument('--server-package', type=Path, help='Windows server ZIP for desktop or validate')
     parser.add_argument('--capture-fixture', type=Path, help='built capture_window.exe for validate')
+    parser.add_argument('--stock-client', type=Path, help='official Mumble 1.5.939 x64 mumble.exe for validate')
     args = parser.parse_args()
     mode = args.mode
     if mode is None:
@@ -231,6 +232,10 @@ if __name__ == '__main__':
         parser.error('--capture-fixture requires validate mode')
     if args.client_package and mode == 'validate' and args.capture_fixture is None:
         parser.error('validating split packages requires --capture-fixture')
+    if mode == 'validate' and args.stock_client is None:
+        parser.error('validate requires --stock-client with an official Mumble 1.5.939 x64 mumble.exe')
+    if mode != 'validate' and args.stock_client is not None:
+        parser.error('--stock-client requires validate mode')
     if mode == 'plugin':
         main()
     else:
@@ -240,4 +245,4 @@ if __name__ == '__main__':
              verify_locale=mode == 'validate',
              hold_open=mode != 'validate' or args.mode is None,
              packages=(args.client_package, args.server_package) if args.client_package else None,
-             capture_fixture=args.capture_fixture)
+             capture_fixture=args.capture_fixture, stock_client_path=args.stock_client)

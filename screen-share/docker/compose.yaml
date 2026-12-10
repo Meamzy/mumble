@@ -1,6 +1,6 @@
 services:
   mumble:
-    image: mumble-screen-share/server:0.9.12
+    image: mumble-screen-share/server:0.9.13
     platform: linux/amd64
     build: .
     environment:
@@ -13,7 +13,12 @@ services:
       - "${BIND_IPV4:-0.0.0.0}:${SCREEN_SHARE_PORT:-64740}:${SCREEN_SHARE_PORT:-64740}/udp"
     volumes:
       - mumble-data:/data
-      - ./mumble-server.ini:/etc/mumble/mumble-server.ini:ro
+      - type: bind
+        source: ./mumble-server.ini
+        target: /etc/mumble/mumble-server.ini
+        read_only: true
+        bind:
+          create_host_path: false
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

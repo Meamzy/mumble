@@ -1,6 +1,5 @@
 *
 !Dockerfile
 !entrypoint.sh
-!mumble-server.ini
 !server/
 !server/**
